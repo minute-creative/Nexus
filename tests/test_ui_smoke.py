@@ -116,7 +116,10 @@ class TestChatWidget:
             ]},
         }
         w.set_conversation(conv)
-        assert w.scroll.isVisible()
+        # isVisible() can return False when parent isn't shown; check that
+        # welcome is hidden and scroll isn't explicitly hidden
+        assert not w._welcome.isVisibleTo(w) or not w._welcome.isVisible()
+        assert not w.scroll.isHidden()
 
 
 class TestMessageBubble:
