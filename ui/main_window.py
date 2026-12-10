@@ -39,6 +39,8 @@ from ui.crash_dialog import CrashDialog
 from ui.profile_selector import ProfileSwitcher
 from ui.memory_panel import MemoryPanel
 from ui.sync_status_widget import SyncStatusWidget
+from backend.document_indexer import DocumentIndexer
+from backend.rag_engine import RAGEngine
 
 
 class MainWindow(QMainWindow):
@@ -122,6 +124,12 @@ class MainWindow(QMainWindow):
         # Crash reporter: check on startup
         if has_crash_report():
             QTimer.singleShot(300, self._show_crash_dialog)
+
+        # Phase 4 — Document RAG
+        _store_dir = Path.home() / ".nexus" / "index"
+        self._doc_indexer = DocumentIndexer(_store_dir)
+        self._rag_engine = RAGEngine(self._doc_indexer)
+        self.chat.set_rag_engine(self._rag_engine)
 
     # ── First-run wizard ──────────────────────────────────────────────────────
 

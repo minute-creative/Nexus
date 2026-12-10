@@ -376,6 +376,10 @@ class MessageBubble(QWidget):
         """Inject MemoryVault so chat can read memories before each send."""
         self._memory_vault = vault
 
+    def set_rag_engine(self, rag_engine):
+        """Inject RAGEngine for document-aware context injection."""
+        self._rag_engine = rag_engine
+
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -615,6 +619,7 @@ class ChatWidget(QWidget):
         self._recording = False
         self._record_path: str | None = None
         self._memory_vault = None
+        self._rag_engine = None
         self._setup_ui()
 
     def _setup_ui(self):
@@ -1136,6 +1141,10 @@ class ChatWidget(QWidget):
                     messages[0]["content"] = mem_prompt + "
 
 " + messages[0]["content"]
+
+        # Inject RAG context from indexed documents
+        if self._rag_engine:
+            messages = self._rag_engine.build_messages(text, messages)
 
         mode = self.thinking_bar.current_mode()
         model_name = self._mm.model_name()

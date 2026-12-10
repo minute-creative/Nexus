@@ -1304,3 +1304,134 @@ class TestCloudFolderSync:
         # Second call should not raise
         ok2 = enable_cloud_sync(cloud, nexus_root=nexus)
         assert ok1 and ok2
+
+
+# ── Phase 4: Document RAG ────────────────────────────────────────────────────
+
+class TestDocumentParser:
+    def test_parse_txt(self, tmp_path):
+        from backend.document_parser import parse_file
+        f = tmp_path / "hello.txt"
+        f.write_text("Hello World")
+        assert parse_file(f) == "Hello World"
+
+    def test_parse_unsupported_fallback(self, tmp_path):
+        from backend.document_parser import parse_file
+        f = tmp_path / "data.xyz"
+        f.write_text("some content")
+        assert "some content" in parse_file(f)
+
+    def test_is_indexable(self):
+        from backend.document_parser import is_indexable
+        from pathlib import Path
+        assert is_indexable(Path("file.py"))
+        assert is_indexable(Path("doc.md"))
+        assert not is_indexable(Path("image.png"))
+
+    def test_chunk_text(self):
+        from backend.document_parser import chunk_text
+        text = " ".join(["word"] * 1000)
+        chunks = chunk_text(text, chunk_size=100, overlap=10)
+        assert len(chunks) > 1
+        # Check overlap: last words of chunk[0] appear in chunk[1]
+        words0 = chunks[0].split()
+        words1 = chunks[1].split()
+        overlap_words = set(words0[-10:]) & set(words1[:20])
+        assert len(overlap_words) > 0
+
+
+class TestEmbeddingEngine:
+    def test_embed_returns_list(self):
+        from backend.embedding_engine import embed
+        v = embed("hello world")
+        assert isinstance(v, list) and len(v) > 0
+
+    def test_embed_empty_returns_empty(self):
+        from backend.embedding_engine import embed
+        assert embed("") == []
+
+    def test_cosine_identical(self):
+        from backend.embedding_engine import cosine_similarity
+        v = [1.0, 0.0, 0.0]
+        assert abs(cosine_similarity(v, v) - 1.0) < 1e-6
+
+    def test_cosine_orthogonal(self):
+        from backend.embedding_engine import cosine_similarity
+        a = [1.0, 0.0]
+        b = [0.0, 1.0]
+        assert abs(cosine_similarity(a, b)) < 1e-6
+
+
+class TestVectorStore:
+    def test_add_and_search(self, tmp_path):
+        from backend.vector_store import VectorStore
+        store = VectorStore(tmp_path)
+        store.add("doc1", 0, [1.0, 0.0, 0.0], {"chunk_text": "hello"})
+        results = store.search([1.0, 0.0, 0.0], top_k=1)
+        assert len(results) == 1
+        assert results[0]["chunk_text"] == "hello"
+
+    def test_remove_document(self, tmp_path):
+        from backend.vector_store import VectorStore
+        store = VectorStore(tmp_path)
+        store.add("doc1", 0, [1.0, 0.0], {"text": "a"})
+        store.add("doc2", 0, [0.0, 1.0], {"text": "b"})
+        store.remove_document("doc1")
+        assert not store.has_document("doc1")
+        assert store.has_document("doc2")
+
+    def test_persistence(self, tmp_path):
+        from backend.vector_store import VectorStore
+        s1 = VectorStore(tmp_path)
+        s1.add("doc1", 0, [1.0, 0.0], {"x": "y"})
+        s2 = VectorStore(tmp_path)
+        assert s2.has_document("doc1")
+
+
+class TestDocumentIndexer:
+    def test_index_folder(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "note.txt").write_text("The cat sat on the mat")
+        store_dir = tmp_path / "store"
+        indexer = DocumentIndexer(store_dir)
+        stats = indexer.index_folder(tmp_path / "docs")
+        assert stats["added"] >= 1
+
+    def test_search_returns_results(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        (tmp_path / "file.txt").write_text("Python is a great programming language")
+        indexer = DocumentIndexer(tmp_path / "store")
+        indexer.index_folder(tmp_path)
+        results = indexer.search("Python programming")
+        assert isinstance(results, list)
+
+    def test_skip_unchanged(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        docs = tmp_path / "docs_skip"
+        docs.mkdir()
+        (docs / "stable.txt").write_text("stable content")
+        indexer = DocumentIndexer(tmp_path / "store")
+        s1 = indexer.index_folder(docs)
+        s2 = indexer.index_folder(docs)
+        assert s2["added"] == 0
+        assert s2["skipped"] >= 1
+
+
+class TestRAGEngine:
+    def test_get_context_empty_when_no_docs(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        from backend.rag_engine import RAGEngine
+        indexer = DocumentIndexer(tmp_path / "store")
+        rag = RAGEngine(indexer)
+        ctx = rag.get_context("anything")
+        assert ctx == ""
+
+    def test_build_messages_no_context(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        from backend.rag_engine import RAGEngine
+        indexer = DocumentIndexer(tmp_path / "store")
+        rag = RAGEngine(indexer)
+        msgs = [{"role": "user", "content": "hi"}]
+        result = rag.build_messages("hi", msgs)
+        assert result == msgs
