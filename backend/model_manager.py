@@ -152,6 +152,14 @@ class ModelManager:
              flash_attn: bool = False):
         self.unload()
         from llama_cpp import Llama
+        from backend.memory_guard import model_size_mb, check_before_load
+        size_mb = model_size_mb(path)
+        if size_mb > 0:
+            check = check_before_load(size_mb, n_ctx, n_gpu_layers)
+            if not check["safe"]:
+                raise MemoryError(
+                    f"OOM risk: {check['reason']}. {check['suggestion']}"
+                )
         if n_threads_batch <= 0:
             n_threads_batch = n_threads
         self._model = Llama(

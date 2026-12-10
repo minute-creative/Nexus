@@ -252,6 +252,19 @@ class MainWindow(QMainWindow):
                           flash_attn=self._sm.get("model.flash_attn", False))
             self._sm.set("model.path", path)
             self._update_status()
+        except MemoryError as e:
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Not Enough Memory")
+            msg.setIcon(QMessageBox.Warning)
+            msg.setText(str(e))
+            msg.setInformativeText(
+                "Nexus prevented a crash by detecting low memory before loading.\n\n"
+                "Options:\n"
+                "• Reduce context window in Settings → Model\n"
+                "• Try a smaller model (Q4 or fewer parameters)\n"
+                "• Close other applications to free RAM"
+            )
+            msg.exec()
         except Exception as e:
             QMessageBox.warning(self, "Load Failed", str(e))
 

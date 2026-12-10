@@ -611,3 +611,54 @@ class TestModelRecommender:
         tier_order = {"best": 0, "balanced": 1, "lightweight": 2, "minimal": 3}
         tiers = [tier_order.get(r.quality_tier, 99) for r in recs]
         assert tiers == sorted(tiers)
+
+
+# ── Memory Guard ──────────────────────────────────────────────────────────────
+
+class TestMemoryGuard:
+    def test_safe_with_plenty_of_ram(self):
+        from backend.memory_guard import check_before_load
+        from unittest.mock import patch
+        with patch("backend.memory_guard._available_ram_mb", return_value=16384):
+            result = check_before_load(model_size_mb=4000, n_ctx=4096)
+        assert result["safe"] is True
+        assert result["reason"] == ""
+
+    def test_unsafe_with_low_ram(self):
+        from backend.memory_guard import check_before_load
+        from unittest.mock import patch
+        with patch("backend.memory_guard._available_ram_mb", return_value=800):
+            result = check_before_load(model_size_mb=4000, n_ctx=4096)
+        assert result["safe"] is False
+        assert "MB" in result["reason"]
+
+    def test_suggests_lower_context_when_ctx_high(self):
+        from backend.memory_guard import check_before_load
+        from unittest.mock import patch
+        with patch("backend.memory_guard._available_ram_mb", return_value=1000):
+            result = check_before_load(model_size_mb=2000, n_ctx=16384)
+        assert result["safe"] is False
+        assert "context" in result["suggestion"].lower() or "4096" in result["suggestion"]
+
+    def test_suggests_smaller_model_when_ctx_low(self):
+        from backend.memory_guard import check_before_load
+        from unittest.mock import patch
+        with patch("backend.memory_guard._available_ram_mb", return_value=1000):
+            result = check_before_load(model_size_mb=6000, n_ctx=4096)
+        assert result["safe"] is False
+        assert "smaller" in result["suggestion"].lower() or "Q4" in result["suggestion"]
+
+    def test_estimate_load_mb_increases_with_ctx(self):
+        from backend.memory_guard import estimate_load_mb
+        mb_4k = estimate_load_mb(4000, n_ctx=4096)
+        mb_32k = estimate_load_mb(4000, n_ctx=32768)
+        assert mb_32k > mb_4k
+
+    def test_model_size_mb_nonexistent(self):
+        from backend.memory_guard import model_size_mb
+        assert model_size_mb("/nonexistent/path.gguf") == 0
+
+    def test_is_critical_returns_bool(self):
+        from backend.memory_guard import is_critical
+        result = is_critical()
+        assert isinstance(result, bool)
