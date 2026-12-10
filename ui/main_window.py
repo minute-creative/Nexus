@@ -1,37 +1,49 @@
+from pathlib import Path
+
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout,
     QStatusBar, QInputDialog, QMessageBox, QFileDialog,
-    QMenuBar, QMenu, QComboBox, QLabel, QHBoxLayout,
+    QMenu, QComboBox, QLabel,
 )
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QAction
+from PySide6.QtGui import QKeySequence, QAction, QShortcut
 
 from ui.sidebar import Sidebar
 from ui.chat_widget import ChatWidget
 from ui.settings_dialog import SettingsDialog
 from ui.browser_window import BrowserWindow
 from ui.download_dialog import DownloadDialog
+from ui.project_panel import ProjectPanel
 from ui.theme import stylesheet
+from backend.project_system import ProjectManager
+from backend.auto_updater import UpdateDownloader, apply_update
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, model_manager, settings_manager, context_manager, mcp_manager):
+    def __init__(self, model_manager, settings_manager, context_manager, mcp_manager,
+                 project_manager: ProjectManager):
         super().__init__()
         self._mm = model_manager
         self._sm = settings_manager
         self._cm = context_manager
         self._mcpm = mcp_manager
+        self._pm = project_manager
         self._conv = None
         self._browser_window = None
         self._all_convs = {}
+        self._current_project_id = ""
+        self._update_info = None
+        self._update_downloader = None
+        self._downloaded_exe_path = None
 
         self.setWindowTitle("Nexus")
-        self.setMinimumSize(1000, 680)
+        self.setMinimumSize(1050, 700)
         self._apply_theme()
         self._build_menu()
         self._setup_ui()
         self._setup_shortcuts()
         self._load_all_conversations()
+        self._refresh_projects()
         self._new_chat()
 
     # ── Theme ─────────────────────────────────────────────────────────────────
@@ -44,63 +56,39 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         mb = self.menuBar()
-        mb.setStyleSheet("background:#0d0d0f;border:none")
+        mb.setStyleSheet("background:#08080a;border:none")
 
-        # File
         file_menu = mb.addMenu("File")
-        a_new = QAction("New Chat", self)
-        a_new.setShortcut(QKeySequence("Ctrl+N"))
-        a_new.triggered.connect(self._new_chat)
-        file_menu.addAction(a_new)
-
+        self._add_action(file_menu, "New Chat", "Ctrl+N", self._new_chat)
         file_menu.addSeparator()
-
-        a_import = QAction("Import Conversation…", self)
-        a_import.triggered.connect(self._import_conversation)
-        file_menu.addAction(a_import)
-
-        a_export = QAction("Export Conversation…", self)
-        a_export.setShortcut(QKeySequence("Ctrl+E"))
-        a_export.triggered.connect(lambda: self.chat._export_conversation())
-        file_menu.addAction(a_export)
-
+        self._add_action(file_menu, "Import Conversation…", "", self._import_conversation)
+        self._add_action(file_menu, "Export Conversation…", "Ctrl+E",
+                         lambda: self.chat._export_conversation())
         file_menu.addSeparator()
+        self._add_action(file_menu, "Settings", "Ctrl+,", self._open_settings)
 
-        a_settings = QAction("Settings", self)
-        a_settings.setShortcut(QKeySequence("Ctrl+,"))
-        a_settings.triggered.connect(self._open_settings)
-        file_menu.addAction(a_settings)
-
-        # Edit
         edit_menu = mb.addMenu("Edit")
-        a_search = QAction("Search Conversations", self)
-        a_search.setShortcut(QKeySequence("Ctrl+F"))
-        a_search.triggered.connect(lambda: self.sidebar.focus_search())
-        edit_menu.addAction(a_search)
+        self._add_action(edit_menu, "Search Conversations", "Ctrl+F",
+                         lambda: self.sidebar.focus_search())
+        self._add_action(edit_menu, "Prompt Library…", "Ctrl+P", self._open_prompt_library)
 
-        a_prompts = QAction("Prompt Library…", self)
-        a_prompts.setShortcut(QKeySequence("Ctrl+P"))
-        a_prompts.triggered.connect(self._open_prompt_library)
-        edit_menu.addAction(a_prompts)
-
-        # Branches
         branch_menu = mb.addMenu("Branch")
-        a_new_branch = QAction("New Branch…", self)
-        a_new_branch.setShortcut(QKeySequence("Ctrl+B"))
-        a_new_branch.triggered.connect(self._create_branch)
-        branch_menu.addAction(a_new_branch)
+        self._add_action(branch_menu, "New Branch…", "Ctrl+B", self._create_branch)
 
-        # Workspaces
-        ws_menu = mb.addMenu("Workspace")
-        a_new_ws = QAction("New Workspace…", self)
-        a_new_ws.triggered.connect(self._new_workspace)
-        ws_menu.addAction(a_new_ws)
+        project_menu = mb.addMenu("Project")
+        self._add_action(project_menu, "New Project…", "", self._new_project)
+        self._add_action(project_menu, "Project Settings…", "", self._open_project_panel)
+        project_menu.addSeparator()
+        self._add_action(project_menu, "Add Chat to Project…", "", self._add_to_project)
 
-        a_add_to_ws = QAction("Add Chat to Workspace…", self)
-        a_add_to_ws.triggered.connect(self._add_to_workspace)
-        ws_menu.addAction(a_add_to_ws)
+    def _add_action(self, menu, text, shortcut, handler):
+        a = QAction(text, self)
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        a.triggered.connect(handler)
+        menu.addAction(a)
 
-    # ── UI setup ──────────────────────────────────────────────────────────────
+    # ── UI ────────────────────────────────────────────────────────────────────
 
     def _setup_ui(self):
         central = QWidget()
@@ -109,16 +97,26 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
+        # Sidebar
         self.sidebar = Sidebar()
         layout.addWidget(self.sidebar)
 
+        # Chat
         self.chat = ChatWidget(self._mm, self._cm, self._sm, self._mcpm)
         layout.addWidget(self.chat, 1)
 
+        # Project panel (hidden by default)
+        self._project_panel = ProjectPanel(self._pm)
+        self._project_panel.setVisible(False)
+        self._project_panel.closed.connect(lambda: self._project_panel.setVisible(False))
+        self._project_panel.project_updated.connect(lambda _: self._refresh_projects())
+        layout.addWidget(self._project_panel)
+
+        # Status bar
         self.status = QStatusBar()
         self.setStatusBar(self.status)
 
-        # Model quick-switcher in status bar
+        # Model quick-switcher
         self._model_combo = QComboBox()
         self._model_combo.setFixedWidth(200)
         self._model_combo.setToolTip("Quick-switch model")
@@ -126,9 +124,9 @@ class MainWindow(QMainWindow):
         self._model_combo.currentTextChanged.connect(self._quick_switch_model)
         self.status.addPermanentWidget(self._model_combo)
         self._refresh_model_combo()
-
         self._update_status()
 
+        # Sidebar signals
         self.sidebar.new_chat_requested.connect(self._new_chat)
         self.sidebar.conversation_selected.connect(self._load_conversation)
         self.sidebar.conversation_deleted.connect(self._delete_conversation)
@@ -138,56 +136,50 @@ class MainWindow(QMainWindow):
         self.sidebar.branch_switch_requested.connect(self._switch_branch)
         self.sidebar.branch_merge_requested.connect(self._merge_branch)
         self.sidebar.branch_delete_requested.connect(self._delete_branch)
+        self.sidebar.project_changed.connect(self._on_project_filter)
+        self.sidebar.btn_new_project.clicked.connect(self._new_project)
+        self.sidebar.project_list.itemDoubleClicked.connect(
+            lambda item: self._open_project_panel_by_id(item.data(Qt.UserRole))
+        )
+        self.sidebar.btn_update.clicked.connect(self._on_update_button)
 
         self.chat.btn_browser.clicked.connect(self._open_browser)
         self.chat.title_changed.connect(self._on_title_changed)
 
     def _setup_shortcuts(self):
-        from PySide6.QtGui import QShortcut
-        # Ctrl+W closes/deletes current chat
-        sc_del = QShortcut(QKeySequence("Ctrl+W"), self)
-        sc_del.activated.connect(self._close_current_chat)
-        # Ctrl+D downloads a model
-        sc_dl = QShortcut(QKeySequence("Ctrl+D"), self)
-        sc_dl.activated.connect(self._open_download)
+        QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._close_current_chat)
+        QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._open_download)
 
-    # ── Status / model combo ──────────────────────────────────────────────────
+    # ── Status / model ────────────────────────────────────────────────────────
 
     def _update_status(self):
         if self._mm.is_loaded():
             name = self._mm.model_name()
             self.status.showMessage(f"Model: {name}")
-            self.sidebar.set_model_label(name)
+            self.sidebar.set_model_label(f"● {name}")
         else:
-            self.status.showMessage("No model loaded — click ↓ to download or ⚙ to load")
-            self.sidebar.set_model_label("No model")
+            self.status.showMessage("No model loaded — press ↓ to download or ⚙ to configure")
+            self.sidebar.set_model_label("No model loaded")
         self._refresh_model_combo()
 
     def _refresh_model_combo(self):
         self._model_combo.blockSignals(True)
         self._model_combo.clear()
-        import glob, os
-        from pathlib import Path
-
-        # Collect .gguf files from common locations
         candidates = []
         home = Path.home()
         for root in [home / ".nexus" / "models", home / "Models", Path(".")]:
             if root.is_dir():
                 candidates.extend(root.glob("*.gguf"))
-        # Also add currently loaded model
-        cur_path = self._sm.get("model.path", "")
-        if cur_path:
-            p = Path(cur_path)
+        cur = self._sm.get("model.path", "")
+        if cur:
+            p = Path(cur)
             if p not in candidates:
                 candidates.insert(0, p)
-
         self._model_combo.addItem("— select model —")
         for p in candidates:
             self._model_combo.addItem(p.stem, str(p))
-
-        if cur_path:
-            idx = self._model_combo.findData(cur_path)
+        if cur:
+            idx = self._model_combo.findData(cur)
             if idx >= 0:
                 self._model_combo.setCurrentIndex(idx)
         self._model_combo.blockSignals(False)
@@ -202,17 +194,13 @@ class MainWindow(QMainWindow):
         try:
             if self._mm.is_loaded():
                 self._mm.unload()
-            self._mm.load(
-                path,
-                n_ctx=self._sm.get("model.n_ctx", 8192),
-                n_threads=self._sm.get("model.n_threads", 4),
-                n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
-                use_mmap=True,
-                use_mlock=False,
-            )
+            self._mm.load(path,
+                          n_ctx=self._sm.get("model.n_ctx", 8192),
+                          n_threads=self._sm.get("model.n_threads", 4),
+                          n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
+                          use_mmap=True, use_mlock=False)
             self._sm.set("model.path", path)
             self._update_status()
-            self.status.showMessage(f"Switched to {Path(path).stem}", 3000)
         except Exception as e:
             QMessageBox.warning(self, "Load Failed", str(e))
 
@@ -221,22 +209,41 @@ class MainWindow(QMainWindow):
     def _load_all_conversations(self):
         convs = self._sm.load_conversations()
         self._all_convs = {c["id"]: c for c in convs}
-        self.sidebar.load_conversations(convs)
+        self._apply_project_filter()
+
+    def _apply_project_filter(self):
+        if self._current_project_id:
+            proj = self._pm.get(self._current_project_id)
+            if proj:
+                filtered = [c for c in self._all_convs.values()
+                            if c["id"] in proj.conversation_ids]
+            else:
+                filtered = list(self._all_convs.values())
+        else:
+            filtered = list(self._all_convs.values())
+        self.sidebar.load_conversations(filtered)
 
     def _new_chat(self):
         if self._conv:
             self._save_current()
         conv = self._sm.new_conversation()
-        # Apply default system prompt
-        default_sys = self._sm.get("default_system_prompt", "")
-        if default_sys:
-            conv["messages_by_branch"]["main"] = [{"role": "system", "content": default_sys}]
-            conv["branches"]["main"]["messages"] = [{"role": "system", "content": default_sys}]
+        # Apply system prompt (project instructions → default)
+        sys_prompt = ""
+        if self._current_project_id:
+            proj = self._pm.get(self._current_project_id)
+            if proj:
+                sys_prompt = proj.system_prompt()
+                self._pm.add_conversation(proj.id, conv["id"])
+        if not sys_prompt:
+            sys_prompt = self._sm.get("default_system_prompt", "")
+        if sys_prompt:
+            conv["messages_by_branch"]["main"] = [{"role": "system", "content": sys_prompt}]
+            conv["branches"]["main"]["messages"] = [{"role": "system", "content": sys_prompt}]
+
         self._conv = conv
         self._all_convs[conv["id"]] = conv
+        self._apply_project_filter()
         self.chat.set_conversation(conv)
-        convs = [conv] + [c for c in self._all_convs.values() if c["id"] != conv["id"]]
-        self.sidebar.load_conversations(convs)
         self.sidebar.select_conversation(conv["id"])
         self.sidebar.refresh_branches(conv)
 
@@ -251,7 +258,7 @@ class MainWindow(QMainWindow):
             self._save_current()
             self.chat.save_kv_before_switch()
         conv = self._all_convs.get(conv_id)
-        if conv is None:
+        if not conv:
             return
         self._conv = conv
         self.chat.set_conversation(conv)
@@ -260,7 +267,7 @@ class MainWindow(QMainWindow):
     def _delete_conversation(self, conv_id: str):
         self._sm.delete_conversation(conv_id)
         self._all_convs.pop(conv_id, None)
-        self.sidebar.load_conversations(list(self._all_convs.values()))
+        self._apply_project_filter()
         if self._conv and self._conv["id"] == conv_id:
             self._conv = None
             self._new_chat()
@@ -271,8 +278,7 @@ class MainWindow(QMainWindow):
 
     def _on_title_changed(self, title: str):
         self._save_current()
-        # Refresh sidebar list
-        self.sidebar.load_conversations(list(self._all_convs.values()))
+        self._apply_project_filter()
         if self._conv:
             self.sidebar.select_conversation(self._conv["id"])
 
@@ -281,25 +287,71 @@ class MainWindow(QMainWindow):
     def _import_conversation(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import Conversation", "",
-            "Supported files (*.json *.md);;JSON (*.json);;Markdown (*.md)"
-        )
+            "Supported files (*.json *.md);;JSON (*.json);;Markdown (*.md)")
         if not path:
             return
         try:
             from backend.conversation_import import auto_import
             convs = auto_import(path)
             if not convs:
-                QMessageBox.warning(self, "Import", "No conversations found in that file.")
+                QMessageBox.warning(self, "Import", "No conversations found.")
                 return
             for conv in convs:
                 self._all_convs[conv["id"]] = conv
                 self._sm.save_conversation(conv)
-            self.sidebar.load_conversations(list(self._all_convs.values()))
-            # Load the first imported conversation
+            self._apply_project_filter()
             self._load_conversation(convs[0]["id"])
             self.status.showMessage(f"Imported {len(convs)} conversation(s)", 3000)
         except Exception as e:
             QMessageBox.warning(self, "Import Failed", str(e))
+
+    # ── Projects ──────────────────────────────────────────────────────────────
+
+    def _refresh_projects(self):
+        self.sidebar.set_projects(self._pm.list_projects())
+
+    def _new_project(self):
+        name, ok = QInputDialog.getText(self, "New Project", "Project name:")
+        if ok and name.strip():
+            proj = self._pm.create(name.strip())
+            self._refresh_projects()
+            self._open_project_panel_by_id(proj.id)
+
+    def _add_to_project(self):
+        if not self._conv:
+            return
+        projects = self._pm.list_projects()
+        if not projects:
+            QMessageBox.information(self, "Projects", "Create a project first.")
+            return
+        names = [p.name for p in projects]
+        name, ok = QInputDialog.getItem(self, "Add to Project", "Select:", names, 0, False)
+        if ok:
+            proj = next((p for p in projects if p.name == name), None)
+            if proj:
+                self._pm.add_conversation(proj.id, self._conv["id"])
+                self._refresh_projects()
+                self.status.showMessage(f"Added to '{name}'", 2000)
+
+    def _on_project_filter(self, project_id: str):
+        self._current_project_id = project_id
+        self._apply_project_filter()
+
+    def _open_project_panel(self):
+        if self._current_project_id:
+            self._open_project_panel_by_id(self._current_project_id)
+        else:
+            projects = self._pm.list_projects()
+            if projects:
+                self._open_project_panel_by_id(projects[0].id)
+            else:
+                self._new_project()
+
+    def _open_project_panel_by_id(self, project_id: str):
+        proj = self._pm.get(project_id)
+        if proj:
+            self._project_panel.load_project(proj)
+            self._project_panel.setVisible(True)
 
     # ── Prompt library ────────────────────────────────────────────────────────
 
@@ -308,29 +360,6 @@ class MainWindow(QMainWindow):
         dlg = PromptLibraryDialog(self._sm, self)
         dlg.insert_requested.connect(self.chat.input.setPlainText)
         dlg.exec()
-
-    # ── Workspaces ────────────────────────────────────────────────────────────
-
-    def _new_workspace(self):
-        name, ok = QInputDialog.getText(self, "New Workspace", "Workspace name:")
-        if ok and name.strip():
-            ws = self._sm.new_workspace(name.strip())
-            self.status.showMessage(f"Workspace '{ws['name']}' created", 2000)
-
-    def _add_to_workspace(self):
-        if not self._conv:
-            return
-        workspaces = self._sm.get_workspaces()
-        if not workspaces:
-            QMessageBox.information(self, "Workspaces", "No workspaces yet. Create one first.")
-            return
-        names = [ws["name"] for ws in workspaces]
-        name, ok = QInputDialog.getItem(self, "Add to Workspace", "Select workspace:", names, 0, False)
-        if ok and name:
-            ws = next((w for w in workspaces if w["name"] == name), None)
-            if ws:
-                self._sm.add_conversation_to_workspace(ws["id"], self._conv["id"])
-                self.status.showMessage(f"Added to '{name}'", 2000)
 
     # ── Settings ──────────────────────────────────────────────────────────────
 
@@ -350,33 +379,31 @@ class MainWindow(QMainWindow):
         new_path = self._sm.get("model.path", "")
         if new_path and not self._mm.is_loaded():
             reply = QMessageBox.question(
-                self, "Load Model?",
-                "Model downloaded. Load it now?",
-                QMessageBox.Yes | QMessageBox.No,
-            )
+                self, "Load Model?", "Model downloaded. Load it now?",
+                QMessageBox.Yes | QMessageBox.No)
             if reply == QMessageBox.Yes:
                 try:
-                    self._mm.load(
-                        new_path,
-                        n_ctx=self._sm.get("model.n_ctx", 8192),
-                        n_threads=self._sm.get("model.n_threads", 4),
-                        n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
-                        use_mmap=True,
-                        use_mlock=False,
-                    )
+                    self._mm.load(new_path,
+                                  n_ctx=self._sm.get("model.n_ctx", 8192),
+                                  n_threads=self._sm.get("model.n_threads", 4),
+                                  n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
+                                  use_mmap=True, use_mlock=False)
                     self._update_status()
-                    self._refresh_model_combo()
                 except Exception as e:
                     QMessageBox.warning(self, "Load Failed", str(e))
 
     def _on_accent_changed(self, color: str):
         self.setStyleSheet(stylesheet(color))
+        from ui.app_icon import create_icon
+        icon = create_icon(color)
+        self.setWindowIcon(icon)
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance().setWindowIcon(icon)
 
     def _on_api_toggled(self, enabled: bool, port: int):
         from backend import api_server
         if enabled:
             api_server.run_in_thread(port)
-            self.status.showMessage(f"API server restarted on port {port}", 3000)
 
     def _mcp_connect(self, cfg: dict):
         ok = self._mcpm.connect_server(cfg)
@@ -386,6 +413,54 @@ class MainWindow(QMainWindow):
     def _mcp_disconnect(self, name: str):
         self._mcpm.disconnect_server(name)
         self.chat.update_mcp_status(self._mcpm.server_status())
+
+    # ── Auto-updater ──────────────────────────────────────────────────────────
+
+    def _on_update_available(self, info):
+        self._update_info = info
+        self.sidebar.show_update_available(info.name, info.notes)
+
+    def _on_update_button(self):
+        if self._downloaded_exe_path:
+            self._save_current()
+            apply_update(self._downloaded_exe_path)
+            return
+
+        if not self._update_info:
+            return
+
+        self.sidebar.btn_update.setEnabled(False)
+        self.sidebar.btn_update.setText("Downloading…")
+        self.sidebar.set_update_progress("Starting download…")
+
+        self._update_downloader = UpdateDownloader(
+            self._update_info.download_url,
+            self._update_info.exe_size,
+        )
+        self._update_downloader.progress.connect(self._on_update_progress)
+        self._update_downloader.finished.connect(self._on_update_downloaded)
+        self._update_downloader.error.connect(self._on_update_error)
+        self._update_downloader.start()
+
+    def _on_update_progress(self, downloaded: int, total: int):
+        if total > 0:
+            pct = int(downloaded * 100 / total)
+            mb = downloaded / (1024 * 1024)
+            total_mb = total / (1024 * 1024)
+            self.sidebar.set_update_progress(f"{mb:.1f} / {total_mb:.1f} MB ({pct}%)")
+        else:
+            self.sidebar.set_update_progress(f"{downloaded / (1024*1024):.1f} MB")
+
+    def _on_update_downloaded(self, path: str):
+        self._downloaded_exe_path = path
+        self.sidebar.btn_update.setEnabled(True)
+        self.sidebar.set_update_done("Download complete — click to restart")
+        self.sidebar.btn_update.setText("Restart to Apply")
+
+    def _on_update_error(self, msg: str):
+        self.sidebar.btn_update.setEnabled(True)
+        self.sidebar.btn_update.setText("Retry Update")
+        self.sidebar.set_update_progress(f"Error: {msg}")
 
     # ── Branches ──────────────────────────────────────────────────────────────
 
@@ -401,7 +476,6 @@ class MainWindow(QMainWindow):
         self._save_current()
         self.chat.set_conversation(self._conv)
         self.sidebar.refresh_branches(self._conv)
-        self.status.showMessage(f"Branch '{name}' created", 2000)
 
     def _switch_branch(self, branch_id: str):
         if not self._conv:
@@ -422,7 +496,6 @@ class MainWindow(QMainWindow):
         if ok:
             self._save_current()
             self.chat.set_conversation(self._conv)
-            self.status.showMessage("Branch merged", 2000)
 
     def _delete_branch(self, branch_id: str):
         if not self._conv:
@@ -437,25 +510,12 @@ class MainWindow(QMainWindow):
     def _open_browser(self):
         if self._browser_window is None:
             self._browser_window = BrowserWindow(self._mm, self._sm, self)
-            self._browser_window.snapshot_to_chat.connect(self._inject_browser_snapshot)
+            self._browser_window.snapshot_to_chat.connect(
+                lambda t: self.chat.input.setPlainText(f"[Browser snapshot]\n{t}"))
         self._browser_window.show()
         self._browser_window.raise_()
 
-    def _inject_browser_snapshot(self, text: str):
-        self.chat.input.setPlainText(f"[Browser snapshot]\n{text}")
-
-    # ── Update banner ─────────────────────────────────────────────────────────
-
-    def _show_update_banner(self, name: str, url: str, notes: str):
-        from PySide6.QtWidgets import QDesktopServices
-        from PySide6.QtCore import QUrl
-        reply = QMessageBox.information(
-            self, "Update Available",
-            f"New version: {name}\n\n{notes}\n\nOpen download page?",
-            QMessageBox.Yes | QMessageBox.No,
-        )
-        if reply == QMessageBox.Yes:
-            QDesktopServices.openUrl(QUrl(url))
+    # ── Close ─────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
         self._save_current()
