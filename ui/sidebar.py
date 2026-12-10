@@ -1,9 +1,9 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QListWidget, QListWidgetItem, QMenu, QSizePolicy, QFrame,
+    QListWidget, QListWidgetItem, QMenu, QFrame, QLineEdit,
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QAction
+from PySide6.QtGui import QAction
 
 
 class Sidebar(QWidget):
@@ -11,6 +11,7 @@ class Sidebar(QWidget):
     conversation_selected = Signal(str)
     conversation_deleted = Signal(str)
     settings_requested = Signal()
+    download_requested = Signal()
     branch_create_requested = Signal()
     branch_switch_requested = Signal(str)
     branch_merge_requested = Signal(str)
@@ -19,9 +20,7 @@ class Sidebar(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedWidth(240)
-        self.setObjectName("sidebar")
         self._conversations = []
-        self._current_conv = None
         self._setup_ui()
 
     def _setup_ui(self):
@@ -41,9 +40,20 @@ class Sidebar(QWidget):
         self.btn_new.clicked.connect(self.new_chat_requested)
         layout.addWidget(self.btn_new)
 
-        layout.addSpacing(8)
+        layout.addSpacing(6)
 
-        # Conversations label
+        # Search bar
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search chats…")
+        self.search_input.setFixedHeight(30)
+        self.search_input.setStyleSheet(
+            "border-radius: 6px; padding: 4px 10px; font-size: 12px; background: #18181b; border: 1px solid #27272a;"
+        )
+        self.search_input.textChanged.connect(self._filter_conversations)
+        layout.addWidget(self.search_input)
+
+        layout.addSpacing(4)
+
         lbl = QLabel("CHATS")
         lbl.setStyleSheet("font-size: 10px; color: #52525b; font-weight: 600; padding: 0 4px;")
         layout.addWidget(lbl)
@@ -55,7 +65,7 @@ class Sidebar(QWidget):
         self.conv_list.itemClicked.connect(self._on_conv_clicked)
         layout.addWidget(self.conv_list, 1)
 
-        # Branch section (hidden when no branches)
+        # Branch section
         self.branch_section = QWidget()
         branch_layout = QVBoxLayout(self.branch_section)
         branch_layout.setContentsMargins(0, 0, 0, 0)
@@ -96,16 +106,25 @@ class Sidebar(QWidget):
 
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 4, 0, 0)
+        bottom.setSpacing(4)
+
         self.model_label = QLabel("No model")
         self.model_label.setStyleSheet("font-size: 11px; color: #52525b;")
         self.model_label.setWordWrap(True)
         bottom.addWidget(self.model_label, 1)
+
+        self.btn_download = QPushButton("↓")
+        self.btn_download.setFixedSize(28, 28)
+        self.btn_download.setToolTip("Download model")
+        self.btn_download.clicked.connect(self.download_requested)
+        bottom.addWidget(self.btn_download)
 
         self.btn_settings = QPushButton("⚙")
         self.btn_settings.setFixedSize(28, 28)
         self.btn_settings.setToolTip("Settings")
         self.btn_settings.clicked.connect(self.settings_requested)
         bottom.addWidget(self.btn_settings)
+
         layout.addLayout(bottom)
 
     def set_model_label(self, text: str):
@@ -113,11 +132,32 @@ class Sidebar(QWidget):
 
     def load_conversations(self, convs: list):
         self._conversations = convs
+        self._render_conversations(convs)
+
+    def _render_conversations(self, convs: list):
         self.conv_list.clear()
         for c in convs:
             item = QListWidgetItem(c.get("title", "Chat"))
             item.setData(Qt.UserRole, c["id"])
             self.conv_list.addItem(item)
+
+    def _filter_conversations(self, query: str):
+        q = query.lower().strip()
+        if not q:
+            self._render_conversations(self._conversations)
+            return
+        filtered = [c for c in self._conversations if q in c.get("title", "").lower()]
+        # Also search message content
+        content_matches = []
+        for c in self._conversations:
+            if c in filtered:
+                continue
+            msgs = c.get("messages", [])
+            for m in msgs:
+                if q in m.get("content", "").lower():
+                    content_matches.append(c)
+                    break
+        self._render_conversations(filtered + content_matches)
 
     def select_conversation(self, conv_id: str):
         for i in range(self.conv_list.count()):
@@ -175,12 +215,13 @@ class Sidebar(QWidget):
         if not item:
             return
         bid = item.data(Qt.UserRole)
+        if bid == "main":
+            return
         menu = QMenu(self)
-        if bid != "main":
-            act_merge = QAction("Merge into current", self)
-            act_merge.triggered.connect(lambda: self.branch_merge_requested.emit(bid))
-            menu.addAction(act_merge)
-            act_del = QAction("Delete branch", self)
-            act_del.triggered.connect(lambda: self.branch_delete_requested.emit(bid))
-            menu.addAction(act_del)
-            menu.exec(self.branch_list.mapToGlobal(pos))
+        act_merge = QAction("Merge into current", self)
+        act_merge.triggered.connect(lambda: self.branch_merge_requested.emit(bid))
+        menu.addAction(act_merge)
+        act_del = QAction("Delete branch", self)
+        act_del.triggered.connect(lambda: self.branch_delete_requested.emit(bid))
+        menu.addAction(act_del)
+        menu.exec(self.branch_list.mapToGlobal(pos))

@@ -11,6 +11,8 @@ from backend import api_server
 from ui.main_window import MainWindow
 from ui.theme import stylesheet
 
+CURRENT_BUILD = "v0.2"
+
 
 def main():
     app = QApplication(sys.argv)
@@ -22,17 +24,14 @@ def main():
     context_manager = ContextManager()
     mcp_manager = MCPManager()
 
-    # Apply theme
     accent = settings.get("appearance.accent", "#2563eb")
     app.setStyleSheet(stylesheet(accent))
 
-    # Start API server if enabled
     if settings.get("api_server.enabled", True):
         port = settings.get("api_server.port", 1234)
         api_server.init(model_manager, settings)
         api_server.run_in_thread(port)
 
-    # Auto-load last model
     model_path = settings.get("model.path", "")
     if model_path and os.path.exists(model_path):
         try:
@@ -50,7 +49,6 @@ def main():
         except Exception as e:
             print(f"Auto-load failed: {e}")
 
-    # Auto-configure prompt on first run
     if not settings.get("auto_configured", False) and model_path and os.path.exists(model_path):
         from backend.machine_detector import detect_machine, read_gguf_meta, auto_configure
         try:
@@ -67,7 +65,7 @@ def main():
                 f"  Threads: {cfg['n_threads']}\n"
                 f"  GPU layers: {cfg['n_gpu_layers']}\n"
                 f"  Memory mode: RAM+SSD\n\n"
-                f"You can adjust these in Settings → System."
+                f"Adjust in Settings → System."
             )
             QMessageBox.information(None, "Auto-Configured", msg)
         except Exception:
@@ -75,6 +73,13 @@ def main():
 
     window = MainWindow(model_manager, settings, context_manager, mcp_manager)
     window.show()
+
+    # Check for updates in background
+    from backend.updater import check_for_update
+    check_for_update(
+        current_tag=CURRENT_BUILD,
+        callback=lambda name, url, notes: window._show_update_banner(name, url, notes)
+    )
 
     sys.exit(app.exec())
 

@@ -37,6 +37,8 @@ jobs:
   build-windows:
     name: Windows Build (PyInstaller)
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,9 +47,19 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Get version
+        id: version
+        run: |
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $date = Get-Date -Format "yyyy.MM.dd"
+          $version = "$date-$sha"
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "VERSION=$version" > version.txt
+        shell: pwsh
+
       - name: Install dependencies
         run: |
-          pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright pyinstaller
+          pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright pyinstaller huggingface-hub
         shell: cmd
 
       - name: Install llama-cpp-python (CPU, no Vulkan in CI)
@@ -68,6 +80,7 @@ jobs:
             --hidden-import PySide6.QtGui ^
             --hidden-import fastapi ^
             --hidden-import uvicorn ^
+            --hidden-import huggingface_hub ^
             --collect-all PySide6 ^
             main.py
         shell: cmd
@@ -88,4 +101,46 @@ jobs:
         with:
           name: Nexus-Windows
           path: dist/Nexus.exe
-          retention-days: 7
+          retention-days: 30
+
+  release:
+    name: Publish Release
+    needs: [lint, build-windows]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download exe artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Nexus-Windows
+          path: dist/
+
+      - name: Get short SHA
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ steps.sha.outputs.short }}
+          name: "Nexus build-${{ steps.sha.outputs.short }}"
+          body: |
+            ## Nexus — Automated Build
+
+            **Commit:** ${{ github.sha }}
+            **Date:** ${{ github.event.head_commit.timestamp }}
+
+            ### What's in this build
+            ${{ github.event.head_commit.message }}
+
+            ### Download
+            - **Nexus.exe** — Windows 64-bit, no install needed
+            - Run it, go to Settings → Model, browse to your `.gguf` file
+
+            > ⚠️ This build uses CPU-only inference. For Intel Xe GPU support, clone the repo and run `setup.bat` locally.
+          files: dist/Nexus.exe
+          make_latest: true

@@ -9,19 +9,123 @@ from PySide6.QtGui import QKeyEvent, QFont
 from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
 from backend.context_manager import ContextManager
 
+# Syntax highlighting token colors (dark theme)
+_LANG_KEYWORDS = {
+    "python": r"\b(def|class|import|from|return|if|elif|else|for|while|try|except|finally|with|as|pass|break|continue|lambda|yield|async|await|True|False|None|and|or|not|in|is)\b",
+    "javascript": r"\b(function|const|let|var|return|if|else|for|while|try|catch|finally|class|import|export|from|async|await|new|this|typeof|instanceof|true|false|null|undefined)\b",
+    "typescript": r"\b(function|const|let|var|return|if|else|for|while|try|catch|finally|class|import|export|from|async|await|new|this|typeof|interface|type|enum|true|false|null|undefined)\b",
+    "bash": r"\b(if|then|else|fi|for|do|done|while|case|esac|function|return|echo|export|source|cd|ls|mkdir|rm|cp|mv)\b",
+}
+
+_CSS_COLORS = {
+    "keyword": "#c792ea",
+    "string": "#c3e88d",
+    "comment": "#546e7a",
+    "number": "#f78c6c",
+    "builtin": "#82aaff",
+    "func": "#82aaff",
+}
+
+
+def _highlight_code(code: str, lang: str) -> str:
+    lang = lang.lower().strip()
+    html = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    # Comments
+    if lang in ("python", "bash", ""):
+        html = re.sub(r"(#[^\n]*)", f'<span style="color:{_CSS_COLORS["comment"]}">\\1</span>', html)
+    if lang in ("javascript", "typescript", "java", "c", "cpp", "go"):
+        html = re.sub(r"(//[^\n]*)", f'<span style="color:{_CSS_COLORS["comment"]}">\\1</span>', html)
+        html = re.sub(r"(/\*.*?\*/)", f'<span style="color:{_CSS_COLORS["comment"]}">\\1</span>', html, flags=re.DOTALL)
+
+    # Strings
+    html = re.sub(r'("(?:[^"\\]|\\.)*")', f'<span style="color:{_CSS_COLORS["string"]}">\\1</span>', html)
+    html = re.sub(r"('(?:[^'\\]|\\.)*')", f'<span style="color:{_CSS_COLORS["string"]}">\\1</span>', html)
+
+    # Numbers
+    html = re.sub(r"\b(\d+\.?\d*)\b", f'<span style="color:{_CSS_COLORS["number"]}">\\1</span>', html)
+
+    # Keywords
+    kw_pattern = _LANG_KEYWORDS.get(lang, "")
+    if kw_pattern:
+        html = re.sub(kw_pattern, f'<span style="color:{_CSS_COLORS["keyword"]};font-weight:bold">\\1</span>', html)
+
+    return html.replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
+
 
 def _md_to_html(text: str) -> str:
-    text = re.sub(r"```(\w*)\n(.*?)```", lambda m: f'<pre><code class="{m.group(1)}">{m.group(2)}</code></pre>', text, flags=re.DOTALL)
-    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    # Fenced code blocks with syntax highlighting
+    def replace_code_block(m):
+        lang = m.group(1) or ""
+        code = m.group(2)
+        highlighted = _highlight_code(code, lang)
+        lang_label = f'<span style="color:#546e7a;font-size:11px">{lang}</span>' if lang else ""
+        return (
+            f'<div style="background:#0d1117;border:1px solid #27272a;border-radius:8px;'
+            f'margin:8px 0;padding:0">'
+            f'<div style="padding:4px 12px;border-bottom:1px solid #1f1f23;display:flex;justify-content:space-between">'
+            f'{lang_label}</div>'
+            f'<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',\'Fira Code\',Consolas,monospace;'
+            f'font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre-wrap">{highlighted}</pre></div>'
+        )
+
+    text = re.sub(r"```(\w*)\n(.*?)```", replace_code_block, text, flags=re.DOTALL)
+
+    # Inline code
+    text = re.sub(r"`([^`\n]+)`",
+        r'<code style="background:#1e1e2e;border:1px solid #27272a;border-radius:3px;'
+        r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#c3e88d">\1</code>', text)
+
+    # Bold / italic
+    text = re.sub(r"\*\*\*(.+?)\*\*\*", r"<b><em>\1</em></b>", text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"\*(.+?)\*", r"<em>\1</em>", text)
-    text = re.sub(r"^#{3}\s+(.+)$", r"<h3>\1</h3>", text, flags=re.MULTILINE)
-    text = re.sub(r"^#{2}\s+(.+)$", r"<h2>\1</h2>", text, flags=re.MULTILINE)
-    text = re.sub(r"^#{1}\s+(.+)$", r"<h1>\1</h1>", text, flags=re.MULTILINE)
-    text = re.sub(r"^[-*]\s+(.+)$", r"<li>\1</li>", text, flags=re.MULTILINE)
-    text = re.sub(r"(<li>.*</li>)", r"<ul>\1</ul>", text, flags=re.DOTALL)
-    text = text.replace("\n\n", "</p><p>").replace("\n", "<br>")
-    return f"<p>{text}</p>"
+
+    # Headings
+    text = re.sub(r"^#{3}\s+(.+)$", r'<h3 style="margin:12px 0 4px">\1</h3>', text, flags=re.MULTILINE)
+    text = re.sub(r"^#{2}\s+(.+)$", r'<h2 style="margin:14px 0 6px">\1</h2>', text, flags=re.MULTILINE)
+    text = re.sub(r"^#{1}\s+(.+)$", r'<h1 style="margin:16px 0 8px">\1</h1>', text, flags=re.MULTILINE)
+
+    # Horizontal rule
+    text = re.sub(r"^---$", r'<hr style="border:none;border-top:1px solid #27272a;margin:12px 0">', text, flags=re.MULTILINE)
+
+    # Tables
+    def replace_table(m):
+        rows = m.group(0).strip().split("\n")
+        html = '<table style="border-collapse:collapse;width:100%;margin:8px 0">'
+        for i, row in enumerate(rows):
+            if re.match(r"^\|[-| ]+\|$", row.strip()):
+                continue
+            cells = [c.strip() for c in row.strip().strip("|").split("|")]
+            tag = "th" if i == 0 else "td"
+            style = 'style="border:1px solid #27272a;padding:6px 12px;text-align:left;' + \
+                    ('background:#18181b;font-weight:600' if i == 0 else 'background:#0d0d0f') + '"'
+            html += "<tr>" + "".join(f"<{tag} {style}>{c}</{tag}>" for c in cells) + "</tr>"
+        html += "</table>"
+        return html
+
+    text = re.sub(r"(\|.+\|\n)+", replace_table, text)
+
+    # Bullet lists
+    def replace_list(m):
+        items = re.findall(r"^[-*]\s+(.+)$", m.group(0), re.MULTILINE)
+        return '<ul style="margin:4px 0;padding-left:20px">' + \
+               "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ul>"
+
+    text = re.sub(r"((?:^[-*]\s+.+$\n?)+)", replace_list, text, flags=re.MULTILINE)
+
+    # Numbered lists
+    def replace_numbered(m):
+        items = re.findall(r"^\d+\.\s+(.+)$", m.group(0), re.MULTILINE)
+        return '<ol style="margin:4px 0;padding-left:20px">' + \
+               "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ol>"
+
+    text = re.sub(r"((?:^\d+\.\s+.+$\n?)+)", replace_numbered, text, flags=re.MULTILINE)
+
+    # Paragraphs
+    text = re.sub(r"\n{2,}", "</p><p>", text)
+    text = text.replace("\n", "<br>")
+    return f'<p style="margin:0;line-height:1.6">{text}</p>'
 
 
 class ThinkingBar(QWidget):
@@ -82,7 +186,6 @@ class MessageBubble(QWidget):
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(6)
 
-        # Role label
         role_label = QLabel("You" if self.role == "user" else "Nexus")
         role_label.setStyleSheet(
             f"font-size: 12px; font-weight: 600; color: {'#a78bfa' if self.role != 'user' else '#60a5fa'};"
@@ -193,7 +296,9 @@ class ChatWidget(QWidget):
         tb_layout.addWidget(self.title_label)
 
         self.branch_label = QLabel()
-        self.branch_label.setStyleSheet("font-size: 11px; color: #71717a; padding: 2px 8px; background: #18181b; border-radius: 4px;")
+        self.branch_label.setStyleSheet(
+            "font-size: 11px; color: #71717a; padding: 2px 8px; background: #18181b; border-radius: 4px;"
+        )
         self.branch_label.setVisible(False)
         tb_layout.addWidget(self.branch_label)
 
@@ -202,6 +307,12 @@ class ChatWidget(QWidget):
         self.ctx_label = QLabel("0%")
         self.ctx_label.setStyleSheet("font-size: 11px; color: #52525b;")
         tb_layout.addWidget(self.ctx_label)
+
+        self.btn_export = QPushButton("↓")
+        self.btn_export.setFixedSize(32, 32)
+        self.btn_export.setToolTip("Export conversation")
+        self.btn_export.clicked.connect(self._export_conversation)
+        tb_layout.addWidget(self.btn_export)
 
         self.btn_browser = QPushButton("🌐")
         self.btn_browser.setFixedSize(32, 32)
@@ -239,17 +350,14 @@ class ChatWidget(QWidget):
         ia_layout.setContentsMargins(16, 8, 16, 12)
         ia_layout.setSpacing(6)
 
-        # Thinking bar
         self.thinking_bar = ThinkingBar()
         ia_layout.addWidget(self.thinking_bar)
 
-        # MCP status
         self.mcp_status = QLabel()
         self.mcp_status.setStyleSheet("font-size: 11px; color: #52525b;")
         self.mcp_status.setVisible(False)
         ia_layout.addWidget(self.mcp_status)
 
-        # Input row
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
         self.input = ChatInput()
@@ -347,26 +455,22 @@ class ChatWidget(QWidget):
 
         self.input.clear()
 
-        user_msg = {"role": "user", "content": text}
         messages = self._cm.get_branch_messages(self._conv)
-        messages = messages + [user_msg]
+        messages = messages + [{"role": "user", "content": text}]
 
         user_bubble = MessageBubble("user")
         user_bubble.set_full_text(text)
         self._insert_bubble(user_bubble)
         self._scroll_to_bottom()
 
-        # Auto-compress if needed
         if self._cm.should_compress(self._mm):
             messages = self._cm.compress(messages, self._mm, self._sm.all())
             self.compress_bar.setVisible(True)
 
-        # Apply thinking mode
         mode = self.thinking_bar.current_mode()
         model_name = self._mm.model_name()
         final_messages = apply_thinking_mode(messages, mode, model_name)
 
-        # Build generation settings
         cfg = THINKING_MODES.get(mode, THINKING_MODES["medium"])
         s = self._sm.all().get("model", {})
         gen = {
@@ -377,7 +481,6 @@ class ChatWidget(QWidget):
             "repeat_penalty": s.get("repeat_penalty", 1.1),
         }
 
-        # Load KV cache
         conv_id = self._conv["id"]
         branch = self._conv.get("current_branch", "main")
         self._cm.load_kv(self._mm, conv_id, branch)
@@ -389,7 +492,7 @@ class ChatWidget(QWidget):
         self._worker = InferenceWorker(self._mm, final_messages, gen)
         self._worker.token_received.connect(self._on_token)
         self._worker.think_token_received.connect(self._on_think_token)
-        self._worker.finished.connect(self._on_finished)
+        self._worker.finished.connect(lambda full: self._on_finished(full, text, messages))
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
@@ -402,43 +505,18 @@ class ChatWidget(QWidget):
         if self._current_bubble:
             self._current_bubble.append_think(tok)
 
-    def _on_finished(self, full_text: str):
+    def _on_finished(self, full_text: str, user_text: str, prev_messages: list):
         self._set_generating(False)
         if not self._conv:
             return
 
-        messages = self._cm.get_branch_messages(self._conv)
-        user_text = self.input.toPlainText()
-
-        last_user = None
-        for m in reversed(messages):
-            if m["role"] == "user":
-                break
-            last_user = None
-
-        # Find the user message we sent (not yet saved)
-        # Rebuild messages from display
-        all_messages = list(messages)
-
-        # Find user msg text from bubble
-        # Walk message layout
-        user_content = ""
-        for i in range(self.messages_layout.count() - 1):
-            w = self.messages_layout.itemAt(i).widget()
-            if isinstance(w, MessageBubble) and w.role == "user":
-                user_content = w._full_text
-
-        new_messages = list(messages)
-        # Only add if not already there
-        last_roles = [m["role"] for m in new_messages[-2:]] if len(new_messages) >= 2 else []
-        if "assistant" not in last_roles:
-            if user_content and (not new_messages or new_messages[-1].get("content") != user_content):
-                new_messages.append({"role": "user", "content": user_content})
-            new_messages.append({"role": "assistant", "content": full_text})
+        new_messages = list(prev_messages)
+        if not new_messages or new_messages[-1].get("content") != user_text:
+            new_messages.append({"role": "user", "content": user_text})
+        new_messages.append({"role": "assistant", "content": full_text})
 
         self._cm.set_branch_messages(self._conv, new_messages)
 
-        # Save KV cache and free RAM
         conv_id = self._conv["id"]
         branch = self._conv.get("current_branch", "main")
         self._cm.save_kv(self._mm, conv_id, branch)
@@ -463,11 +541,31 @@ class ChatWidget(QWidget):
         lbl = QLabel(text)
         lbl.setStyleSheet("color: #71717a; font-size: 12px; padding: 4px 24px;")
         lbl.setWordWrap(True)
-        self._insert_bubble_widget(lbl)
-
-    def _insert_bubble_widget(self, w: QWidget):
-        self.messages_layout.insertWidget(self.messages_layout.count() - 1, w)
+        self.messages_layout.insertWidget(self.messages_layout.count() - 1, lbl)
         self._scroll_to_bottom()
+
+    def _export_conversation(self):
+        if not self._conv:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        messages = self._cm.get_branch_messages(self._conv)
+        title = self._conv.get("title", "conversation")
+        safe_title = re.sub(r"[^\w\-_]", "_", title)[:50]
+        path, _ = QFileDialog.getSaveFileName(self, "Export Conversation", f"{safe_title}.md", "Markdown (*.md)")
+        if not path:
+            return
+        lines = [f"# {title}\n"]
+        for m in messages:
+            role = m.get("role", "")
+            content = m.get("content", "")
+            if role == "system":
+                lines.append(f"> **System:** {content}\n")
+            elif role == "user":
+                lines.append(f"## You\n{content}\n")
+            elif role == "assistant":
+                lines.append(f"## Nexus\n{content}\n")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
 
     def save_kv_before_switch(self):
         if self._conv and self._mm.is_loaded():

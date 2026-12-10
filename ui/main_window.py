@@ -1,5 +1,5 @@
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QHBoxLayout, QSplitter,
+    QMainWindow, QWidget, QHBoxLayout,
     QStatusBar, QInputDialog, QMessageBox,
 )
 from PySide6.QtCore import Qt
@@ -8,6 +8,7 @@ from ui.sidebar import Sidebar
 from ui.chat_widget import ChatWidget
 from ui.settings_dialog import SettingsDialog
 from ui.browser_window import BrowserWindow
+from ui.download_dialog import DownloadDialog
 from ui.theme import stylesheet
 
 
@@ -46,22 +47,20 @@ class MainWindow(QMainWindow):
         self.chat = ChatWidget(self._mm, self._cm, self._sm, self._mcpm)
         layout.addWidget(self.chat, 1)
 
-        # Status bar
         self.status = QStatusBar()
         self.setStatusBar(self.status)
         self._update_status()
 
-        # Wire sidebar signals
         self.sidebar.new_chat_requested.connect(self._new_chat)
         self.sidebar.conversation_selected.connect(self._load_conversation)
         self.sidebar.conversation_deleted.connect(self._delete_conversation)
         self.sidebar.settings_requested.connect(self._open_settings)
+        self.sidebar.download_requested.connect(self._open_download)
         self.sidebar.branch_create_requested.connect(self._create_branch)
         self.sidebar.branch_switch_requested.connect(self._switch_branch)
         self.sidebar.branch_merge_requested.connect(self._merge_branch)
         self.sidebar.branch_delete_requested.connect(self._delete_branch)
 
-        # Wire browser button
         self.chat.btn_browser.clicked.connect(self._open_browser)
 
     def _update_status(self):
@@ -70,7 +69,7 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"Model: {name}")
             self.sidebar.set_model_label(name)
         else:
-            self.status.showMessage("No model loaded")
+            self.status.showMessage("No model loaded — click ↓ to download or ⚙ to load")
             self.sidebar.set_model_label("No model")
 
     def _load_all_conversations(self):
@@ -85,7 +84,6 @@ class MainWindow(QMainWindow):
         self._conv = conv
         self._all_convs[conv["id"]] = conv
         self.chat.set_conversation(conv)
-        # Prepend to sidebar
         convs = [conv] + [c for c in self._all_convs.values() if c["id"] != conv["id"]]
         self.sidebar.load_conversations(convs)
         self.sidebar.select_conversation(conv["id"])
@@ -111,8 +109,7 @@ class MainWindow(QMainWindow):
     def _delete_conversation(self, conv_id: str):
         self._sm.delete_conversation(conv_id)
         self._all_convs.pop(conv_id, None)
-        convs = list(self._all_convs.values())
-        self.sidebar.load_conversations(convs)
+        self.sidebar.load_conversations(list(self._all_convs.values()))
         if self._conv and self._conv["id"] == conv_id:
             self._conv = None
             self._new_chat()
@@ -127,6 +124,31 @@ class MainWindow(QMainWindow):
         dlg.mcp_disconnect_requested.connect(self._mcp_disconnect)
         dlg.exec()
 
+    def _open_download(self):
+        dlg = DownloadDialog(self._sm, self)
+        dlg.exec()
+        # If a model was downloaded, offer to load it
+        new_path = self._sm.get("model.path", "")
+        if new_path and not self._mm.is_loaded():
+            reply = QMessageBox.question(
+                self, "Load Model?",
+                "Model downloaded. Load it now?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if reply == QMessageBox.Yes:
+                try:
+                    self._mm.load(
+                        new_path,
+                        n_ctx=self._sm.get("model.n_ctx", 8192),
+                        n_threads=self._sm.get("model.n_threads", 4),
+                        n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
+                        use_mmap=True,
+                        use_mlock=False,
+                    )
+                    self._update_status()
+                except Exception as e:
+                    QMessageBox.warning(self, "Load Failed", str(e))
+
     def _on_accent_changed(self, color: str):
         self.setStyleSheet(stylesheet(color))
 
@@ -138,10 +160,8 @@ class MainWindow(QMainWindow):
 
     def _mcp_connect(self, cfg: dict):
         ok = self._mcpm.connect_server(cfg)
-        if ok:
-            self.status.showMessage(f"MCP: {cfg['name']} connected", 3000)
-        else:
-            self.status.showMessage(f"MCP: {cfg['name']} failed to connect", 3000)
+        msg = f"MCP: {cfg['name']} {'connected' if ok else 'failed'}"
+        self.status.showMessage(msg, 3000)
         self.chat.update_mcp_status(self._mcpm.server_status())
 
     def _mcp_disconnect(self, name: str):
@@ -157,8 +177,7 @@ class MainWindow(QMainWindow):
         if not ok or not name.strip():
             return
         messages = self._cm.get_branch_messages(self._conv)
-        fork_at = len(messages)
-        bid = self._cm.create_branch(self._conv, name.strip(), fork_at)
+        bid = self._cm.create_branch(self._conv, name.strip(), len(messages))
         self._cm.switch_branch(self._conv, bid)
         self._save_current()
         self.chat.set_conversation(self._conv)
@@ -204,22 +223,17 @@ class MainWindow(QMainWindow):
     def _inject_browser_snapshot(self, text: str):
         self.chat.input.setPlainText(f"[Browser snapshot]\n{text}")
 
-    def _auto_title(self):
-        if not self._conv:
-            return
-        messages = self._cm.get_branch_messages(self._conv)
-        if not messages:
-            return
-        title = self._conv.get("title", "New Chat")
-        if title != "New Chat":
-            return
-        for m in messages:
-            if m["role"] == "user":
-                new_title = m["content"][:50].replace("\n", " ")
-                self._conv["title"] = new_title
-                self.sidebar.update_conversation_title(self._conv["id"], new_title)
-                self.chat._update_title(new_title)
-                break
+    def _show_update_banner(self, name: str, url: str, notes: str):
+        from PySide6.QtWidgets import QDesktopServices
+        from PySide6.QtCore import QUrl
+        reply = QMessageBox.information(
+            self,
+            "Update Available",
+            f"New version: {name}\n\n{notes}\n\nOpen download page?",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes:
+            QDesktopServices.openUrl(QUrl(url))
 
     def closeEvent(self, event):
         self._save_current()
