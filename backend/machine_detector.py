@@ -1,7 +1,78 @@
+import json
 import os
+import platform
 import struct
 import subprocess
 import psutil
+
+_IS_WINDOWS = platform.system() == "Windows"
+
+try:
+    CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW
+except AttributeError:
+    CREATE_NO_WINDOW = 0x08000000
+
+
+def _detect_gpu_windows() -> tuple[str, float, bool]:
+    """Return (name, vram_gb, is_intel_xe) using Get-CimInstance (Win11 24H2+ safe)."""
+    name, vram_gb, is_intel_xe = "Unknown", 0.0, False
+    try:
+        cmd = [
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-CimInstance Win32_VideoController | "
+            "Select-Object Name,AdapterRAM | ConvertTo-Json -Compress"
+        ]
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=8,
+            creationflags=CREATE_NO_WINDOW if _IS_WINDOWS else 0
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return name, vram_gb, is_intel_xe
+        data = json.loads(result.stdout.strip())
+        # PowerShell returns a list for multiple GPUs, an object for one
+        if isinstance(data, dict):
+            data = [data]
+        for gpu in data:
+            gpu_name = str(gpu.get("Name") or "").strip()
+            if not gpu_name:
+                continue
+            name = gpu_name
+            raw_ram = gpu.get("AdapterRAM") or 0
+            try:
+                vram_gb = round(int(raw_ram) / (1024 ** 3), 1)
+            except (ValueError, TypeError):
+                vram_gb = 0.0
+            if "Intel" in name and any(x in name for x in ("Xe", "Iris", "UHD", "Arc")):
+                is_intel_xe = True
+                if vram_gb < 1:
+                    ram_gb = round(psutil.virtual_memory().total / (1024 ** 3), 1)
+                    vram_gb = round(min(ram_gb / 4, 4.0), 1)
+            break
+    except Exception:
+        pass
+    return name, vram_gb, is_intel_xe
+
+
+def _detect_gpu_linux() -> tuple[str, float, bool]:
+    """Return (name, vram_gb, is_intel_xe) on Linux using lspci / sysfs."""
+    name, vram_gb, is_intel_xe = "Unknown", 0.0, False
+    try:
+        result = subprocess.run(
+            ["lspci", "-mm"], capture_output=True, text=True, timeout=5
+        )
+        for line in result.stdout.splitlines():
+            if "VGA" in line or "3D" in line or "Display" in line:
+                parts = line.split('"')
+                if len(parts) >= 4:
+                    name = parts[3].strip() or parts[1].strip()
+                    if "Intel" in name:
+                        is_intel_xe = True
+                        ram_gb = round(psutil.virtual_memory().total / (1024 ** 3), 1)
+                        vram_gb = round(min(ram_gb / 4, 4.0), 1)
+                break
+    except Exception:
+        pass
+    return name, vram_gb, is_intel_xe
 
 
 def detect_machine():
@@ -13,29 +84,13 @@ def detect_machine():
         "gpu_vram_gb": 0,
         "is_intel_xe": False,
     }
-    try:
-        result = subprocess.run(
-            ["wmic", "path", "win32_VideoController", "get", "Name,AdapterRAM", "/format:csv"],
-            capture_output=True, text=True, timeout=5
-        )
-        for line in result.stdout.splitlines():
-            parts = line.strip().split(",")
-            if len(parts) >= 3:
-                name = parts[2].strip()
-                ram_str = parts[1].strip()
-                if name and name != "Name":
-                    info["gpu_name"] = name
-                    try:
-                        info["gpu_vram_gb"] = round(int(ram_str) / (1024 ** 3), 1)
-                    except (ValueError, TypeError):
-                        pass
-                    if "Intel" in name and ("Xe" in name or "Iris" in name or "UHD" in name):
-                        info["is_intel_xe"] = True
-                        if info["gpu_vram_gb"] < 1:
-                            info["gpu_vram_gb"] = 2.0
-                    break
-    except Exception:
-        pass
+    if _IS_WINDOWS:
+        gname, gvram, igpu = _detect_gpu_windows()
+    else:
+        gname, gvram, igpu = _detect_gpu_linux()
+    info["gpu_name"] = gname
+    info["gpu_vram_gb"] = gvram
+    info["is_intel_xe"] = igpu
     return info
 
 

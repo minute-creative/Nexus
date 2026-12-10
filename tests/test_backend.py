@@ -1640,3 +1640,65 @@ class TestAutoTunerKVPrecision:
         assert r.type_k == 1
         assert r.type_v == 1
         assert r.n_gpu_layers == 0
+
+
+class TestMachineDetector:
+    def test_read_gguf_meta_nonexistent(self):
+        from backend.machine_detector import read_gguf_meta
+        meta = read_gguf_meta("/nonexistent_file_xyz.gguf")
+        assert meta["architecture"] == "unknown"
+        assert "context_length" in meta
+        assert "block_count" in meta
+
+    def test_detect_machine_returns_expected_keys(self):
+        from backend.machine_detector import detect_machine
+        info = detect_machine()
+        for key in ("ram_gb", "cpu_cores", "cpu_threads", "gpu_name", "gpu_vram_gb", "is_intel_xe"):
+            assert key in info, f"Missing key: {key}"
+        assert info["ram_gb"] > 0
+        assert info["cpu_cores"] > 0
+
+    def test_detect_gpu_windows_parses_list(self, monkeypatch):
+        """PowerShell returns a JSON list for multi-GPU systems."""
+        import subprocess
+        from backend import machine_detector
+        fake_data = json.dumps([
+            {"Name": "NVIDIA GeForce RTX 4090", "AdapterRAM": 25769803776},
+            {"Name": "Intel UHD Graphics 770", "AdapterRAM": 134217728},
+        ])
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = fake_data
+        monkeypatch.setattr(machine_detector, "_IS_WINDOWS", True)
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: mock_result)
+        name, vram_gb, is_intel = machine_detector._detect_gpu_windows()
+        assert "NVIDIA" in name
+        assert vram_gb > 20
+
+    def test_detect_gpu_windows_single_object(self, monkeypatch):
+        """PowerShell returns a plain dict for single GPU."""
+        import subprocess
+        from backend import machine_detector
+        fake_data = json.dumps({"Name": "AMD Radeon RX 7900", "AdapterRAM": 17179869184})
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = fake_data
+        monkeypatch.setattr(machine_detector, "_IS_WINDOWS", True)
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: mock_result)
+        name, vram_gb, is_intel = machine_detector._detect_gpu_windows()
+        assert "AMD" in name
+        assert vram_gb > 15
+
+    def test_detect_gpu_windows_igpu_vram_estimated(self, monkeypatch):
+        """iGPU reports 128MB AdapterRAM; must be estimated from system RAM."""
+        import subprocess
+        from backend import machine_detector
+        fake_data = json.dumps({"Name": "Intel UHD Graphics 770", "AdapterRAM": 134217728})
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = fake_data
+        monkeypatch.setattr(machine_detector, "_IS_WINDOWS", True)
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: mock_result)
+        _, vram_gb, is_intel = machine_detector._detect_gpu_windows()
+        assert is_intel is True
+        assert vram_gb >= 1.0, "iGPU VRAM must be estimated, not 0.1 GB"

@@ -2,20 +2,24 @@ name: Build Nexus
 
 on:
   push:
-    branches: [main]
-    tags:    ['v*']
+    tags: ['v*']          # Windows build + release ONLY on version tags
+    paths-ignore:         # ignore doc/config-only pushes to main
+      - 'docs/**'
+      - '*.md'
+      - 'installer/**'
   pull_request:
-    branches: [main]
-  workflow_dispatch:
+    branches: [main]      # tests run on PRs only (not every main push)
+  workflow_dispatch:      # manual trigger always works
 
 permissions:
-  contents: write   # needed to upload release assets
+  contents: write
 
 jobs:
-  # ── Linux CI: run the test suite (fast, no Windows needed) ──
+  # ── Linux CI: tests (runs on PRs + version tags) ─────────────
   test:
     name: Test (Linux)
     runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
 
@@ -38,12 +42,12 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest tests/ -v --tb=short -x
 
-  # ── Windows: build .exe + installer ─────────────────────────
+  # ── Windows build: ONLY on version tags ──────────────────────
   build-windows:
     name: Build Windows Installer
     runs-on: windows-latest
     needs: test
-    if: github.event_name != 'pull_request'   # skip installer on PRs
+    if: startsWith(github.ref, 'refs/tags/v')
 
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +64,7 @@ jobs:
 
       - name: Generate icon
         run: python ui/app_icon.py
-        continue-on-error: true   # falls back to committed icon.ico
+        continue-on-error: true
 
       - name: Build PyInstaller bundle
         run: pyinstaller nexus.spec --noconfirm --clean
@@ -80,14 +84,7 @@ jobs:
           path: dist/Nexus-*-Setup.exe
           if-no-files-found: error
 
-      - name: Upload bundle artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Nexus-Windows-Bundle
-          path: dist/Nexus/
-          if-no-files-found: error
-
-  # ── Release: attach installer to GitHub release on tag push ─
+  # ── Release: attach installer to GitHub release ──────────────
   release:
     name: Publish Release
     runs-on: ubuntu-latest
