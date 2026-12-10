@@ -343,9 +343,13 @@ class SystemPromptDialog(QDialog):
 # ── Message bubble ────────────────────────────────────────────────────────────
 
 class MessageBubble(QWidget):
-    def __init__(self, role: str, parent=None):
+    edit_requested = Signal(str, int)   # text, message_index
+    regenerate_requested = Signal(int)  # message_index
+
+    def __init__(self, role: str, msg_index: int = -1, parent=None):
         super().__init__(parent)
         self.role = role
+        self.msg_index = msg_index
         self._full_text = ""
         self._think_text = ""
         self._setup_ui()
@@ -363,10 +367,27 @@ class MessageBubble(QWidget):
         hdr.addWidget(role_label)
         hdr.addStretch()
 
+        btn_style = "font-size:11px;color:#52525b;background:transparent;border:none;padding:0 4px"
+
+        if self.role == "user":
+            btn_edit = QPushButton("✎ Edit")
+            btn_edit.setFixedHeight(22)
+            btn_edit.setStyleSheet(btn_style)
+            btn_edit.setCursor(Qt.PointingHandCursor)
+            btn_edit.clicked.connect(lambda: self.edit_requested.emit(self._full_text, self.msg_index))
+            hdr.addWidget(btn_edit)
+
         if self.role == "assistant":
+            btn_regen = QPushButton("↻ Retry")
+            btn_regen.setFixedHeight(22)
+            btn_regen.setStyleSheet(btn_style)
+            btn_regen.setCursor(Qt.PointingHandCursor)
+            btn_regen.clicked.connect(lambda: self.regenerate_requested.emit(self.msg_index))
+            hdr.addWidget(btn_regen)
+
             btn_copy = QPushButton("⎘ Copy")
             btn_copy.setFixedHeight(22)
-            btn_copy.setStyleSheet("font-size:11px;color:#52525b;background:transparent;border:none;padding:0 4px")
+            btn_copy.setStyleSheet(btn_style)
             btn_copy.setCursor(Qt.PointingHandCursor)
             btn_copy.clicked.connect(self._copy)
             hdr.addWidget(btn_copy)
@@ -436,6 +457,59 @@ class MessageBubble(QWidget):
 # ── Chat input with drag & drop support ───────────────────────────────────────
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+# ── Welcome screen ──────────────────────────────────────────────────────────
+
+class WelcomeScreen(QWidget):
+    prompt_clicked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(60, 80, 60, 40)
+        layout.setSpacing(16)
+
+        layout.addStretch(2)
+
+        title = QLabel("Nexus")
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size:36px;font-weight:700;color:#f4f4f5;background:transparent")
+        layout.addWidget(title)
+
+        sub = QLabel("Your local AI assistant. Private, fast, fully offline.")
+        sub.setAlignment(Qt.AlignCenter)
+        sub.setStyleSheet("font-size:14px;color:#71717a;background:transparent")
+        layout.addWidget(sub)
+
+        layout.addSpacing(24)
+
+        suggestions = [
+            ("Write a Python function to…", "Help me write code"),
+            ("Explain this concept…", "Learn something new"),
+            ("Analyze this data…", "Data analysis"),
+            ("Draft an email to…", "Writing assistance"),
+        ]
+        grid = QHBoxLayout()
+        grid.setSpacing(10)
+        for prompt, label in suggestions:
+            btn = QPushButton(label)
+            btn.setFixedHeight(72)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: #18181b; border: 1px solid #27272a; border-radius: 10px;
+                    color: #a1a1aa; font-size: 12px; padding: 12px;
+                    text-align: center;
+                }
+                QPushButton:hover { background: #1e1e24; border-color: #3f3f46; color: #f4f4f5; }
+            """)
+            btn.clicked.connect(lambda _, p=prompt: self.prompt_clicked.emit(p))
+            grid.addWidget(btn)
+        layout.addLayout(grid)
+
+        layout.addStretch(3)
+        self.setStyleSheet("background:transparent")
 
 
 class ChatInput(QPlainTextEdit):
@@ -555,11 +629,17 @@ class ChatWidget(QWidget):
         self.compress_bar.setVisible(False)
         layout.addWidget(self.compress_bar)
 
+        # ── Welcome screen (shown when conversation is empty)
+        self._welcome = WelcomeScreen()
+        self._welcome.prompt_clicked.connect(self._on_suggestion)
+        layout.addWidget(self._welcome)
+
         # ── Messages
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("border:none")
+        self.scroll.setVisible(False)
 
         self.messages_widget = QWidget()
         self.messages_layout = QVBoxLayout(self.messages_widget)
@@ -655,15 +735,28 @@ class ChatWidget(QWidget):
 
     # ── Conversation management ───────────────────────────────────────────────
 
+    def _on_suggestion(self, text: str):
+        self.input.setPlainText(text)
+        self.input.setFocus()
+
+    def _show_welcome(self, show: bool):
+        self._welcome.setVisible(show)
+        self.scroll.setVisible(not show)
+
     def set_conversation(self, conv: dict):
         self._conv = conv
         self._clear_messages()
         messages = self._cm.get_branch_messages(conv)
-        for msg in messages:
+        visible_msgs = [m for m in messages if m.get("role") != "system"]
+        self._show_welcome(len(visible_msgs) == 0)
+        for i, msg in enumerate(messages):
             if msg.get("role") == "system":
                 continue
-            bubble = MessageBubble(msg["role"])
-            bubble.set_full_text(msg["content"])
+            bubble = MessageBubble(msg["role"], i)
+            bubble.set_full_text(msg["content"] if isinstance(msg["content"], str) else
+                                 " ".join(p.get("text", "") for p in msg["content"] if isinstance(p, dict) and p.get("type") == "text"))
+            bubble.edit_requested.connect(self._on_edit_message)
+            bubble.regenerate_requested.connect(self._on_regenerate)
             self._insert_bubble(bubble)
         self._update_title(conv.get("title", "New Chat"))
         self._update_branch_label(conv)
@@ -856,6 +949,75 @@ class ChatWidget(QWidget):
                 messages = [{"role": "system", "content": new_sys}] + messages
             self._cm.set_branch_messages(self._conv, messages)
 
+    # ── Edit & Regenerate ──────────────────────────────────────────────────────
+
+    def _on_edit_message(self, text: str, msg_index: int):
+        if not self._conv:
+            return
+        messages = self._cm.get_branch_messages(self._conv)
+        if msg_index < 0 or msg_index >= len(messages):
+            return
+        truncated = messages[:msg_index]
+        self._cm.set_branch_messages(self._conv, truncated)
+        self.set_conversation(self._conv)
+        self.input.setPlainText(text)
+        self.input.setFocus()
+
+    def _on_regenerate(self, msg_index: int):
+        if not self._conv:
+            return
+        messages = self._cm.get_branch_messages(self._conv)
+        if msg_index < 1 or msg_index >= len(messages):
+            return
+        truncated = messages[:msg_index]
+        self._cm.set_branch_messages(self._conv, truncated)
+        self.set_conversation(self._conv)
+        self._resend_last(truncated)
+
+    def _resend_last(self, messages: list):
+        if not messages or not self._mm.is_loaded():
+            return
+        if self._cm.should_compress(self._mm):
+            messages = self._cm.compress(messages, self._mm, self._sm.all())
+            self.compress_bar.setVisible(True)
+        mode = self.thinking_bar.current_mode()
+        model_name = self._mm.model_name()
+        final_messages = apply_thinking_mode(messages, mode, model_name)
+        cfg = THINKING_MODES.get(mode, THINKING_MODES["high"])
+        s = self._sm.all().get("model", {})
+        gen = {
+            "max_tokens": s.get("max_tokens", 2048),
+            "temperature": cfg["temperature"],
+            "top_p": cfg["top_p"],
+            "top_k": s.get("top_k", 40),
+            "repeat_penalty": s.get("repeat_penalty", 1.1),
+        }
+        conv_id = self._conv["id"]
+        branch = self._conv.get("current_branch", "main")
+        self._cm.load_kv(self._mm, conv_id, branch)
+        self._current_bubble = MessageBubble("assistant")
+        self._insert_bubble(self._current_bubble)
+        self._set_generating(True)
+        self._show_welcome(False)
+        self._worker = InferenceWorker(self._mm, final_messages, gen)
+        self._worker.token_received.connect(self._on_token)
+        self._worker.think_token_received.connect(self._on_think_token)
+        self._worker.finished.connect(lambda full: self._on_regen_finished(full, messages))
+        self._worker.error.connect(self._on_error)
+        self._worker.start()
+
+    def _on_regen_finished(self, full_text: str, prev_messages: list):
+        self._set_generating(False)
+        if not self._conv:
+            return
+        new_messages = list(prev_messages) + [{"role": "assistant", "content": full_text}]
+        self._cm.set_branch_messages(self._conv, new_messages)
+        conv_id = self._conv["id"]
+        branch = self._conv.get("current_branch", "main")
+        self._cm.save_kv(self._mm, conv_id, branch)
+        self._update_ctx()
+        self._scroll_to_bottom()
+
     # ── Sending ───────────────────────────────────────────────────────────────
 
     def _send(self):
@@ -869,6 +1031,7 @@ class ChatWidget(QWidget):
             return
 
         self.input.clear()
+        self._show_welcome(False)
 
         messages = self._cm.get_branch_messages(self._conv)
 
@@ -886,9 +1049,11 @@ class ChatWidget(QWidget):
             display_text = text
 
         messages = messages + [user_msg]
+        msg_idx = len(messages) - 1
 
-        user_bubble = MessageBubble("user")
+        user_bubble = MessageBubble("user", msg_idx)
         user_bubble.set_full_text(display_text)
+        user_bubble.edit_requested.connect(self._on_edit_message)
         if self._pending_image:
             user_bubble.set_image(self._pending_image)
         self._insert_bubble(user_bubble)
@@ -903,7 +1068,7 @@ class ChatWidget(QWidget):
         model_name = self._mm.model_name()
         final_messages = apply_thinking_mode(messages, mode, model_name)
 
-        cfg = THINKING_MODES.get(mode, THINKING_MODES["medium"])
+        cfg = THINKING_MODES.get(mode, THINKING_MODES["high"])
         s = self._sm.all().get("model", {})
         gen = {
             "max_tokens": s.get("max_tokens", 2048),
