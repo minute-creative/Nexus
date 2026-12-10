@@ -134,6 +134,39 @@ class MainWindow(QMainWindow):
         if model_path:
             self._load_model_with_autotune(model_path)
         self._update_status()
+        QTimer.singleShot(800, self._show_welcome_conversation)
+
+    def _show_welcome_conversation(self):
+        """Inject a welcome message from Nexus explaining what it can do."""
+        self._new_chat()
+        welcome = (
+            "Hi! I'm Nexus — your private, offline AI assistant.
+
+"
+            "Everything runs locally on your device. No data leaves your machine, ever.
+
+"
+            "Here's what I can do:
+"
+            "• **Answer questions** — just type anything
+"
+            "• **Alt+Space** — open me from anywhere on your desktop
+"
+            "• **Drag a .gguf file** onto this window to load a different model
+"
+            "• **Ctrl+Shift+S** — capture a screen region and ask about it
+"
+            "• **Memory** — I'll remember things you tell me across conversations
+
+"
+            "What would you like to explore first?"
+        )
+        if self._conv:
+            from ui.chat_widget import MessageBubble
+            bubble = MessageBubble("assistant", -1)
+            bubble.set_full_text(welcome)
+            self.chat._insert_bubble(bubble)
+            self.chat._scroll_to_bottom()
 
     # ── Theme ─────────────────────────────────────────────────────────────────
 

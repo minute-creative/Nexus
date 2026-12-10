@@ -1269,3 +1269,38 @@ class TestProfileManager:
         pm1.switch("creative")
         pm2 = ProfileManager(tmp_path)
         assert pm2.active().id == "creative"
+
+
+class TestCloudFolderSync:
+    def test_detect_returns_list(self):
+        from backend.cloud_folder_sync import detect_cloud_folders
+        result = detect_cloud_folders()
+        assert isinstance(result, list)
+
+    def test_enable_creates_vault(self, tmp_path):
+        from backend.cloud_folder_sync import enable_cloud_sync, get_cloud_config
+        cloud = tmp_path / "Dropbox"
+        cloud.mkdir()
+        nexus = tmp_path / ".nexus"
+        nexus.mkdir()
+        (nexus / "conversations").mkdir()
+        (nexus / "conversations" / "test.json").write_text("{}")
+
+        ok = enable_cloud_sync(cloud, nexus_root=nexus)
+        assert ok
+        vault = cloud / "nexus-vault" / "conversations"
+        assert vault.exists()
+        cfg = get_cloud_config(nexus_root=nexus)
+        assert cfg and cfg["enabled"]
+
+    def test_enable_idempotent(self, tmp_path):
+        from backend.cloud_folder_sync import enable_cloud_sync
+        cloud = tmp_path / "Dropbox"
+        cloud.mkdir()
+        nexus = tmp_path / ".nexus"
+        nexus.mkdir()
+        # First call
+        ok1 = enable_cloud_sync(cloud, nexus_root=nexus)
+        # Second call should not raise
+        ok2 = enable_cloud_sync(cloud, nexus_root=nexus)
+        assert ok1 and ok2

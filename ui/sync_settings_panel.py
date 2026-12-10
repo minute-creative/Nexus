@@ -1,15 +1,17 @@
-"""Full sync settings page — git repo URL, devices, export/import."""
+"""Full sync settings page — git repo URL, cloud folder, devices, export/import."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -42,9 +44,13 @@ class SyncSettingsPanel(QWidget):
             "Cloud Folder (Dropbox / OneDrive / Google Drive)",
             "Manual Export/Import Only",
         ])
+        self._method.currentIndexChanged.connect(self._on_method_changed)
         method_layout.addWidget(self._method)
 
-        repo_row = QHBoxLayout()
+        # Git repo row
+        self._git_widget = QWidget()
+        repo_row = QHBoxLayout(self._git_widget)
+        repo_row.setContentsMargins(0, 0, 0, 0)
         self._repo_input = QLineEdit()
         self._repo_input.setPlaceholderText("https://github.com/username/nexus-vault.git")
         self._connect_btn = QPushButton("Connect")
@@ -54,7 +60,28 @@ class SyncSettingsPanel(QWidget):
         repo_row.addWidget(self._repo_input, 1)
         repo_row.addWidget(self._test_btn)
         repo_row.addWidget(self._connect_btn)
-        method_layout.addLayout(repo_row)
+        method_layout.addWidget(self._git_widget)
+
+        # Cloud folder row
+        self._cloud_widget = QWidget()
+        cloud_row = QHBoxLayout(self._cloud_widget)
+        cloud_row.setContentsMargins(0, 0, 0, 0)
+        self._cloud_path = QLineEdit()
+        self._cloud_path.setPlaceholderText("Select Dropbox / OneDrive / Google Drive folder…")
+        self._cloud_path.setReadOnly(True)
+        self._cloud_browse_btn = QPushButton("Browse…")
+        self._cloud_browse_btn.clicked.connect(self._on_browse_cloud)
+        self._cloud_detect_btn = QPushButton("Auto-detect")
+        self._cloud_detect_btn.clicked.connect(self._on_detect_cloud)
+        self._cloud_enable_btn = QPushButton("Enable")
+        self._cloud_enable_btn.clicked.connect(self._on_enable_cloud)
+        cloud_row.addWidget(self._cloud_path, 1)
+        cloud_row.addWidget(self._cloud_browse_btn)
+        cloud_row.addWidget(self._cloud_detect_btn)
+        cloud_row.addWidget(self._cloud_enable_btn)
+        method_layout.addWidget(self._cloud_widget)
+        self._cloud_widget.hide()
+
         layout.addWidget(method_group)
 
         # ── Devices ─────────────────────────────────────────────────────────
@@ -93,6 +120,17 @@ class SyncSettingsPanel(QWidget):
         url = self._sm.get("sync.remote_url", "")
         if url:
             self._repo_input.setText(url)
+        # Restore cloud path if previously set
+        from backend.cloud_folder_sync import get_cloud_config
+        cfg = get_cloud_config()
+        if cfg and cfg.get("enabled") and cfg.get("cloud_folder"):
+            self._cloud_path.setText(cfg["cloud_folder"])
+            self._method.setCurrentIndex(1)
+            self._on_method_changed(1)
+
+    def _on_method_changed(self, index: int):
+        self._git_widget.setVisible(index == 0)
+        self._cloud_widget.setVisible(index == 1)
 
     def _on_connect(self):
         url = self._repo_input.text().strip()
@@ -104,6 +142,43 @@ class SyncSettingsPanel(QWidget):
         url = self._repo_input.text().strip()
         if url:
             self.test_connection.emit(url)
+
+    def _on_browse_cloud(self):
+        folder = QFileDialog.getExistingDirectory(self, "Select Cloud Sync Folder")
+        if folder:
+            self._cloud_path.setText(folder)
+
+    def _on_detect_cloud(self):
+        from backend.cloud_folder_sync import detect_cloud_folders
+        folders = detect_cloud_folders()
+        if not folders:
+            QMessageBox.information(self, "Auto-detect", "No cloud sync folders found.")
+            return
+        # Use first detected
+        self._cloud_path.setText(folders[0]["path"])
+        QMessageBox.information(
+            self, "Auto-detect",
+            f"Found: {folders[0]['name']} at {folders[0]['path']}"
+        )
+
+    def _on_enable_cloud(self):
+        from pathlib import Path
+        from backend.cloud_folder_sync import enable_cloud_sync
+        folder = self._cloud_path.text().strip()
+        if not folder:
+            QMessageBox.warning(self, "Cloud Sync", "Please select a cloud folder first.")
+            return
+        ok = enable_cloud_sync(Path(folder))
+        if ok:
+            QMessageBox.information(
+                self, "Cloud Sync",
+                "Cloud sync enabled!\n\nNexus data will now sync via your cloud folder."
+            )
+        else:
+            QMessageBox.critical(
+                self, "Cloud Sync",
+                "Failed to enable cloud sync. Check folder permissions."
+            )
 
     def set_devices(self, devices: list[dict]):
         """Populate device list. Each dict: {name, is_this_device, last_sync}."""
