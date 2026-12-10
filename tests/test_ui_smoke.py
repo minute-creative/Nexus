@@ -592,3 +592,170 @@ class TestCrashDialog:
         report = {"exception": "ValueError", "message": "test", "traceback": "tb"}
         d = CrashDialog(report)
         assert d is not None
+
+
+# ── MainWindow integration ────────────────────────────────────────────────────
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestMainWindowStartup:
+    """Verify MainWindow initialises without crash and all Phase managers created."""
+
+    def _make_mw(self, tmp_path):
+        from config.settings_manager import SettingsManager
+        with patch.object(SettingsManager, '__init__', lambda self: None):
+            sm = SettingsManager()
+        sm._settings = {
+            "model": {"path": "", "n_ctx": 4096, "n_threads": 4, "n_gpu_layers": 0,
+                      "temperature": 0.7, "top_p": 0.9, "top_k": 40,
+                      "repeat_penalty": 1.1, "max_tokens": 2048, "memory_mode": "ram_ssd",
+                      "auto_threads": True, "auto_gpu_layers": True, "backend": "cpu"},
+            "appearance": {"accent": "#2563eb", "font_size": 14},
+            "api_server": {"enabled": False, "port": 1234, "api_key": ""},
+            "mcp_servers": [],
+            "default_system_prompt": "",
+            "auto_configured": False,
+        }
+        import pathlib
+        sm.base_dir = pathlib.Path(tmp_path)
+        sm.get = lambda key, default=None: _nested_get(sm._settings, key, default)
+        sm.set = MagicMock()
+        sm.save = MagicMock()
+        sm.load_conversations = MagicMock(return_value=[])
+        sm.new_conversation = MagicMock(return_value={
+            "id": "test-conv", "title": "New Chat", "messages": [],
+            "current_branch": "main",
+            "branches": {"main": {"name": "main", "messages": [], "fork_at": 0}},
+            "messages_by_branch": {"main": []},
+        })
+        sm.save_conversation = MagicMock()
+
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        mm.model_name.return_value = ""
+        mm.context_info.return_value = {"used": 0, "total": 4096, "ratio": 0.0}
+
+        from backend.context_manager import ContextManager
+        cm = ContextManager(str(tmp_path))
+
+        mcp = MagicMock()
+        mcp.server_status.return_value = {}
+
+        pm = MagicMock()
+        pm.list_all = MagicMock(return_value=[])
+
+        from ui.main_window import MainWindow
+        return MainWindow(mm, sm, cm, mcp, pm)
+
+    def test_instantiates(self, tmp_path):
+        mw = self._make_mw(tmp_path)
+        assert mw is not None
+        mw.close()
+
+    def test_all_phase_managers_created(self, tmp_path):
+        mw = self._make_mw(tmp_path)
+        assert hasattr(mw, '_tray')
+        assert hasattr(mw, '_sync_manager')
+        assert hasattr(mw, '_memory_vault')
+        assert hasattr(mw, '_doc_indexer')
+        assert hasattr(mw, '_rag_engine')
+        assert hasattr(mw, '_agent_runner')
+        assert hasattr(mw, '_auto_mgr')
+        mw.close()
+
+    def test_chat_has_rag_engine(self, tmp_path):
+        mw = self._make_mw(tmp_path)
+        assert mw.chat._rag_engine is not None
+        mw.close()
+
+    def test_chat_has_memory_vault(self, tmp_path):
+        mw = self._make_mw(tmp_path)
+        assert mw.chat._memory_vault is not None
+        mw.close()
+
+
+# ── Phase 4 panels ───────────────────────────────────────────────────────────
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestIndexSettingsPanel:
+    def test_instantiates(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        from ui.index_settings_panel import IndexSettingsPanel
+        indexer = DocumentIndexer(tmp_path / "idx")
+        p = IndexSettingsPanel(indexer)
+        assert p is not None
+
+    def test_has_add_remove_buttons(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        from ui.index_settings_panel import IndexSettingsPanel
+        indexer = DocumentIndexer(tmp_path / "idx")
+        p = IndexSettingsPanel(indexer)
+        assert hasattr(p, '_add_btn')
+        assert hasattr(p, '_remove_btn')
+
+    def test_has_progress_bar(self, tmp_path):
+        from backend.document_indexer import DocumentIndexer
+        from ui.index_settings_panel import IndexSettingsPanel
+        indexer = DocumentIndexer(tmp_path / "idx")
+        p = IndexSettingsPanel(indexer)
+        assert hasattr(p, '_progress')
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestFileChatWidget:
+    def test_instantiates(self, tmp_path):
+        from backend.rag_engine import RAGEngine
+        from backend.document_indexer import DocumentIndexer
+        from ui.file_chat_widget import FileChatWidget
+        indexer = DocumentIndexer(tmp_path / "idx")
+        engine = RAGEngine(indexer)
+        w = FileChatWidget(engine)
+        assert w is not None
+
+    def test_has_search_and_ask(self, tmp_path):
+        from backend.rag_engine import RAGEngine
+        from backend.document_indexer import DocumentIndexer
+        from ui.file_chat_widget import FileChatWidget
+        indexer = DocumentIndexer(tmp_path / "idx")
+        engine = RAGEngine(indexer)
+        w = FileChatWidget(engine)
+        assert hasattr(w, '_search_input')
+        assert hasattr(w, '_ask_input')
+
+
+# ── Phase 5 panels ───────────────────────────────────────────────────────────
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestAgentPanelFull:
+    def test_instantiates(self):
+        from backend.agent_runner import AgentRunner
+        from backend.automation import AutomationManager
+        from ui.agent_panel import AgentPanel
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        runner = AgentRunner(mm, MagicMock())
+        auto = AutomationManager()
+        p = AgentPanel(runner, auto)
+        assert p is not None
+
+    def test_run_stop_buttons(self):
+        from backend.agent_runner import AgentRunner
+        from backend.automation import AutomationManager
+        from ui.agent_panel import AgentPanel
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        runner = AgentRunner(mm, MagicMock())
+        auto = AutomationManager()
+        p = AgentPanel(runner, auto)
+        assert hasattr(p, '_run_btn')
+        assert hasattr(p, '_stop_btn')
+
+    def test_workflow_list_has_builtins(self):
+        from backend.agent_runner import AgentRunner
+        from backend.automation import AutomationManager
+        from ui.agent_panel import AgentPanel
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        runner = AgentRunner(mm, MagicMock())
+        auto = AutomationManager()
+        p = AgentPanel(runner, auto)
+        assert p._wf_list.count() >= 2
