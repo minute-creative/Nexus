@@ -27,6 +27,16 @@ from backend.memory_vault import MemoryVault
 from backend.memory_extractor import MemoryExtractor
 from backend.conversation_index import ConversationIndex
 from backend.sync_manager import SyncManager
+from backend.crash_reporter import has_crash_report, get_crash_report, clear_crash_report, install_hook
+from backend.clipboard_monitor import ClipboardMonitor, PATTERN_LABELS, suggest_action
+from backend.style_learner import StyleLearner
+from backend.profile_manager import ProfileManager
+from backend.windows_integration import (
+    set_start_with_windows, is_start_with_windows,
+    register_gguf_association, get_startup_model_path, was_launched_minimized,
+)
+from ui.crash_dialog import CrashDialog
+from ui.profile_selector import ProfileSwitcher
 from ui.memory_panel import MemoryPanel
 from ui.sync_status_widget import SyncStatusWidget
 
@@ -88,6 +98,30 @@ class MainWindow(QMainWindow):
         self._sync_manager = SyncManager(self._sm, self)
         self._sync_manager.status_changed.connect(self._on_sync_status)
         self.chat.set_memory_vault(self._memory_vault)
+        self.chat.conversation_finished.connect(self._on_conversation_finished)
+
+        # Profiles
+        self._profile_mgr = ProfileManager()
+        self._style_learner = StyleLearner()
+
+        # Clipboard monitor (notification intelligence)
+        self._clip_monitor = ClipboardMonitor(self)
+        self._clip_monitor.interesting_content.connect(self._on_clipboard_interesting)
+        if self._sm.get("clipboard_monitor_enabled", False):
+            self._clip_monitor.start()
+
+        # Windows integration
+        install_hook()
+        register_gguf_association()
+        startup_model = get_startup_model_path()
+        if startup_model:
+            QTimer.singleShot(500, lambda: self._load_model_with_autotune(startup_model))
+        if was_launched_minimized():
+            QTimer.singleShot(100, self.hide)
+
+        # Crash reporter: check on startup
+        if has_crash_report():
+            QTimer.singleShot(300, self._show_crash_dialog)
 
     # ── First-run wizard ──────────────────────────────────────────────────────
 
@@ -688,7 +722,32 @@ class MainWindow(QMainWindow):
                     self._load_model_with_autotune(path)
                 break
 
+    # ── Crash / clipboard / profiles ─────────────────────────────────────────
+
+    def _show_crash_dialog(self):
+        report = get_crash_report()
+        if report:
+            dlg = CrashDialog(report, self)
+            dlg.exec()
+            clear_crash_report()
+
+    def _on_clipboard_interesting(self, pattern: str, preview: str):
+        label = PATTERN_LABELS.get(pattern, "content")
+        action = suggest_action(pattern)
+        self._tray.showMessage(
+            f"Nexus noticed a {label}",
+            action,
+            timeout=4000,
+        )
+
     # ── Memory & sync ────────────────────────────────────────────────────────
+
+    def _on_conversation_finished(self, messages: list):
+        """Run style learning + memory extraction after each generation (non-blocking)."""
+        self._style_learner.observe(messages)
+        self._extract_memories_async(messages)
+        if self._conv:
+            self._index_conversation(self._conv)
 
     def _on_sync_status(self, status: str):
         """Forward sync status to tray tooltip."""

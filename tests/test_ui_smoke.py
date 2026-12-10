@@ -561,3 +561,34 @@ class TestSyncSettingsPanel:
         assert hasattr(p, "sync_enabled")
         assert hasattr(p, "export_requested")
         assert hasattr(p, "import_requested")
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestProfileSelector:
+    def _pm(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        return ProfileManager(tmp_path)
+
+    def test_switcher_instantiates(self, tmp_path):
+        from ui.profile_selector import ProfileSwitcher
+        w = ProfileSwitcher(self._pm(tmp_path))
+        assert w is not None
+
+    def test_switcher_shows_profiles(self, tmp_path):
+        from ui.profile_selector import ProfileSwitcher
+        w = ProfileSwitcher(self._pm(tmp_path))
+        assert w._combo.count() >= 3
+
+    def test_profile_changed_signal(self, tmp_path):
+        from ui.profile_selector import ProfileSwitcher
+        w = ProfileSwitcher(self._pm(tmp_path))
+        assert hasattr(w, "profile_changed")
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestCrashDialog:
+    def test_instantiates(self):
+        from ui.crash_dialog import CrashDialog
+        report = {"exception": "ValueError", "message": "test", "traceback": "tb"}
+        d = CrashDialog(report)
+        assert d is not None

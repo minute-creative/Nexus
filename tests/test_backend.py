@@ -1071,3 +1071,201 @@ class TestGitSync:
         content = (tmp_path / ".gitignore").read_text()
         assert "models/" in content
         assert "*.gguf" in content
+
+
+# ── Missing-features tests ────────────────────────────────────────────────────
+
+class TestWindowsIntegration:
+    def test_get_startup_model_path_missing(self):
+        from backend.windows_integration import get_startup_model_path
+        # With no --load-model arg in sys.argv, should return None
+        result = get_startup_model_path()
+        assert result is None
+
+    def test_was_launched_minimized_false(self):
+        from backend.windows_integration import was_launched_minimized
+        assert isinstance(was_launched_minimized(), bool)
+
+    def test_set_start_nonwindows_returns_false(self):
+        import sys
+        if sys.platform == "win32":
+            return  # skip on actual Windows CI
+        from backend.windows_integration import set_start_with_windows
+        assert set_start_with_windows(True) is False
+
+
+class TestCrashReporter:
+    def test_no_crash_initially(self, tmp_path, monkeypatch):
+        import backend.crash_reporter as cr
+        monkeypatch.setattr(cr, "_CRASH_FILE", tmp_path / "crash.json")
+        assert not cr.has_crash_report()
+
+    def test_write_and_read(self, tmp_path, monkeypatch):
+        import backend.crash_reporter as cr
+        monkeypatch.setattr(cr, "_CRASH_FILE", tmp_path / "crash.json")
+        try:
+            raise ValueError("test error")
+        except ValueError:
+            import sys
+            cr._write_crash(*sys.exc_info())
+        assert cr.has_crash_report()
+        report = cr.get_crash_report()
+        assert "ValueError" in report["exception"]
+        assert "test error" in report["message"]
+
+    def test_clear_removes_file(self, tmp_path, monkeypatch):
+        import backend.crash_reporter as cr
+        f = tmp_path / "crash.json"
+        f.write_text("{}")
+        monkeypatch.setattr(cr, "_CRASH_FILE", f)
+        cr.clear_crash_report()
+        assert not cr.has_crash_report()
+
+    def test_crash_summary_format(self):
+        from backend.crash_reporter import crash_summary
+        report = {"exception": "ValueError", "message": "bad input", "timestamp": "2024-01-15T10:00:00"}
+        s = crash_summary(report)
+        assert "ValueError" in s
+        assert "bad input" in s
+
+
+class TestKvCacheManager:
+    def test_cache_dir_created(self, tmp_path, monkeypatch):
+        import backend.kv_cache_manager as kv
+        monkeypatch.setattr(kv, "_KV_DIR", tmp_path / "cache")
+        d = kv.cache_dir()
+        assert d.exists()
+
+    def test_is_valid_missing_file(self, tmp_path):
+        from backend.kv_cache_manager import is_valid
+        assert not is_valid(tmp_path / "missing.kvcache")
+
+    def test_is_valid_too_small(self, tmp_path):
+        from backend.kv_cache_manager import is_valid, _MIN_SIZE
+        f = tmp_path / "tiny.kvcache"
+        f.write_bytes(b"\x00" * 4)
+        assert not is_valid(f)
+
+    def test_repair_deletes_invalid(self, tmp_path):
+        from backend.kv_cache_manager import repair_or_delete
+        f = tmp_path / "bad.kvcache"
+        f.write_bytes(b"\x00" * 4)
+        assert repair_or_delete(f)
+        assert not f.exists()
+
+    def test_cache_size_mb_zero(self, tmp_path, monkeypatch):
+        import backend.kv_cache_manager as kv
+        monkeypatch.setattr(kv, "_KV_DIR", tmp_path / "cache")
+        assert kv.cache_size_mb() == 0.0
+
+
+class TestClipboardMonitor:
+    def test_classify_traceback(self):
+        from backend.clipboard_monitor import ClipboardMonitor
+        m = ClipboardMonitor()
+        assert m._classify("Traceback (most recent call last):\n  File...") == "traceback"
+
+    def test_classify_error(self):
+        from backend.clipboard_monitor import ClipboardMonitor
+        m = ClipboardMonitor()
+        assert m._classify("ValueError: list index out of range") == "error"
+
+    def test_classify_code(self):
+        from backend.clipboard_monitor import ClipboardMonitor
+        m = ClipboardMonitor()
+        assert m._classify("def my_function(x):\n    return x") == "code"
+
+    def test_classify_short_text_none(self):
+        from backend.clipboard_monitor import ClipboardMonitor
+        m = ClipboardMonitor()
+        assert m._classify("hi") is None
+
+    def test_suggest_action_keys(self):
+        from backend.clipboard_monitor import suggest_action
+        assert "?" in suggest_action("traceback")
+        assert "?" in suggest_action("code")
+
+
+class TestStyleLearner:
+    def test_initial_profile_defaults(self, tmp_path):
+        from backend.style_learner import StyleLearner
+        sl = StyleLearner(tmp_path / "style.json")
+        p = sl.get_profile()
+        assert p.sample_count == 0
+
+    def test_observe_increments_count(self, tmp_path):
+        from backend.style_learner import StyleLearner
+        sl = StyleLearner(tmp_path / "style.json")
+        sl.observe([{"role": "user", "content": "Hello, could you please help me?"}])
+        assert sl.get_profile().sample_count == 1
+
+    def test_formal_markers_increase_score(self, tmp_path):
+        from backend.style_learner import StyleLearner
+        sl = StyleLearner(tmp_path / "style.json")
+        sl.observe([{"role": "user", "content": "Please kindly provide further information regarding this matter."}])
+        assert sl.get_profile().formality_score > 0.5
+
+    def test_code_blocks_detected(self, tmp_path):
+        from backend.style_learner import StyleLearner
+        sl = StyleLearner(tmp_path / "style.json")
+        sl.observe([{"role": "user", "content": "Here is my code: ```python\nprint('hi')\n```"}])
+        assert sl.get_profile().uses_code_blocks
+
+    def test_persists(self, tmp_path):
+        from backend.style_learner import StyleLearner
+        p = tmp_path / "style.json"
+        sl1 = StyleLearner(p)
+        sl1.observe([{"role": "user", "content": "Hey, wanna help me out? lol"}])
+        sl2 = StyleLearner(p)
+        assert sl2.get_profile().sample_count == 1
+
+    def test_system_instruction_concise(self, tmp_path):
+        from backend.style_learner import StyleLearner, StyleProfile
+        p = StyleProfile(avg_message_length=30)
+        assert "concise" in p.as_system_instruction().lower()
+
+
+class TestProfileManager:
+    def test_built_in_profiles_exist(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        pm = ProfileManager(tmp_path)
+        ids = {p.id for p in pm.all_profiles()}
+        assert "work" in ids and "personal" in ids and "creative" in ids
+
+    def test_active_default_is_personal(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        pm = ProfileManager(tmp_path)
+        assert pm.active().id == "personal"
+
+    def test_switch_profile(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        pm = ProfileManager(tmp_path)
+        pm.switch("work")
+        assert pm.active().id == "work"
+
+    def test_create_custom_profile(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        pm = ProfileManager(tmp_path)
+        pm.create("research", "Research", icon="🔬")
+        ids = {p.id for p in pm.all_profiles()}
+        assert "research" in ids
+
+    def test_delete_custom_profile(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        pm = ProfileManager(tmp_path)
+        pm.create("temp", "Temp")
+        pm.delete("temp")
+        ids = {p.id for p in pm.all_profiles()}
+        assert "temp" not in ids
+
+    def test_cannot_delete_built_in(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        pm = ProfileManager(tmp_path)
+        assert pm.delete("work") is False
+
+    def test_active_persists(self, tmp_path):
+        from backend.profile_manager import ProfileManager
+        pm1 = ProfileManager(tmp_path)
+        pm1.switch("creative")
+        pm2 = ProfileManager(tmp_path)
+        assert pm2.active().id == "creative"

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
     QApplication, QProgressBar, QFrame, QGraphicsDropShadowEffect,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QTimer, QPoint
+from PySide6.QtCore import Qt, Signal, QSize, QTimer, QPoint, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent, QColor
 
 from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
@@ -599,6 +599,7 @@ class ChatInput(QPlainTextEdit):
 class ChatWidget(QWidget):
     title_changed = Signal(str)        # emitted after auto-title
     generation_state_changed = Signal(bool)  # True=started, False=finished
+    conversation_finished = Signal(list)     # all messages after a generation completes
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
@@ -810,17 +811,32 @@ class ChatWidget(QWidget):
 
     def _insert_bubble(self, bubble: MessageBubble):
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, bubble)
+        # Fade-in animation
+        effect = __import__("PySide6.QtWidgets", fromlist=["QGraphicsOpacityEffect"]).QGraphicsOpacityEffect(bubble)
+        bubble.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", bubble)
+        anim.setDuration(180)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.start(QPropertyAnimation.DeleteWhenStopped)
 
     def _scroll_to_bottom(self):
-        if not hasattr(self, '_scroll_timer'):
-            self._scroll_timer = QTimer(self)
-            self._scroll_timer.setSingleShot(True)
-            self._scroll_timer.setInterval(50)
-            self._scroll_timer.timeout.connect(
-                lambda: self.scroll.verticalScrollBar().setValue(
-                    self.scroll.verticalScrollBar().maximum()))
-        if not self._scroll_timer.isActive():
-            self._scroll_timer.start()
+        """Smooth-scroll to bottom. During generation uses animation; otherwise instant."""
+        sb = self.scroll.verticalScrollBar()
+        target = sb.maximum()
+        if abs(sb.value() - target) < 60:
+            sb.setValue(target)
+            return
+        if not hasattr(self, "_scroll_anim"):
+            self._scroll_anim = QPropertyAnimation(sb, b"value", self)
+            self._scroll_anim.setEasingCurve(QEasingCurve.OutQuad)
+        if self._scroll_anim.state() == QPropertyAnimation.Running:
+            self._scroll_anim.stop()
+        self._scroll_anim.setDuration(120)
+        self._scroll_anim.setStartValue(sb.value())
+        self._scroll_anim.setEndValue(target)
+        self._scroll_anim.start()
 
     def _update_title(self, title: str):
         self.title_label.setText(title)
@@ -1188,6 +1204,9 @@ class ChatWidget(QWidget):
 
         self._update_ctx()
         self._scroll_to_bottom()
+
+        # Notify parent so it can run async memory extraction + style learning
+        self.conversation_finished.emit(new_messages)
 
     def _on_error(self, msg: str):
         self._set_generating(False)
