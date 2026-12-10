@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Syntax & Import Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Python syntax (all files)
+        run: |
+          find . -name "*.py" | xargs python -m py_compile
+          echo "All .py files pass syntax check"
+
+      - name: Install lite deps (no llama-cpp, no PySide6 GUI)
+        run: |
+          pip install fastapi uvicorn[standard] pydantic httpx psutil
+
+      - name: Check non-GUI modules import cleanly
+        run: |
+          python -c "from config.settings_manager import SettingsManager, MCP_PRESETS; print('settings_manager OK')"
+          python -c "from backend.machine_detector import detect_machine, read_gguf_meta, auto_configure; print('machine_detector OK')"
+          python -c "import backend.api_server; print('api_server OK')"
+          python -c "import backend.context_manager; print('context_manager OK')"
+
+  build-windows:
+    name: Windows Build (PyInstaller)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright pyinstaller
+        shell: cmd
+
+      - name: Install llama-cpp-python (CPU, no Vulkan in CI)
+        run: pip install llama-cpp-python --no-cache-dir
+        shell: cmd
+        continue-on-error: true
+
+      - name: Install Playwright Chromium
+        run: python -m playwright install chromium
+        shell: cmd
+
+      - name: Build with PyInstaller
+        run: |
+          pyinstaller --onefile --windowed ^
+            --name Nexus ^
+            --hidden-import PySide6.QtCore ^
+            --hidden-import PySide6.QtWidgets ^
+            --hidden-import PySide6.QtGui ^
+            --hidden-import fastapi ^
+            --hidden-import uvicorn ^
+            --collect-all PySide6 ^
+            main.py
+        shell: cmd
+
+      - name: Verify exe exists
+        run: |
+          if exist dist\Nexus.exe (
+            echo BUILD SUCCESS
+            dir dist\Nexus.exe
+          ) else (
+            echo BUILD FAILED - exe not found
+            exit /b 1
+          )
+        shell: cmd
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexus-Windows
+          path: dist/Nexus.exe
+          retention-days: 7
