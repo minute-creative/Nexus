@@ -1,0 +1,231 @@
+from typing import Optional, List, Dict, Any
+from PySide6.QtCore import QThread, Signal
+
+
+THINKING_MODES = {
+    "low": {
+        "temperature": 0.3,
+        "top_p": 0.85,
+        "think_tokens": False,
+        "max_think_tokens": 0,
+        "label": "Low",
+    },
+    "medium": {
+        "temperature": 0.6,
+        "top_p": 0.9,
+        "think_tokens": True,
+        "max_think_tokens": 2048,
+        "label": "Medium",
+    },
+    "high": {
+        "temperature": 0.8,
+        "top_p": 0.95,
+        "think_tokens": True,
+        "max_think_tokens": 8192,
+        "label": "High",
+    },
+}
+
+
+def apply_thinking_mode(messages: List[Dict], mode: str, model_name: str) -> List[Dict]:
+    msgs = [dict(m) for m in messages]
+    cfg = THINKING_MODES.get(mode, THINKING_MODES["medium"])
+    is_qwen3 = "qwen3" in model_name.lower() or "qwen-3" in model_name.lower()
+
+    if is_qwen3:
+        for i in range(len(msgs) - 1, -1, -1):
+            if msgs[i].get("role") == "user":
+                content = msgs[i]["content"]
+                if cfg["think_tokens"]:
+                    if not content.strip().startswith("/think") and not content.strip().startswith("/no_think"):
+                        msgs[i]["content"] = "/think\n" + content
+                else:
+                    if not content.strip().startswith("/no_think"):
+                        msgs[i]["content"] = "/no_think\n" + content
+                break
+    else:
+        if cfg["think_tokens"]:
+            system_inject = {
+                "role": "system",
+                "content": (
+                    f"Think carefully and thoroughly before answering. "
+                    f"Use up to {cfg['max_think_tokens']} tokens for reasoning inside <think>...</think> tags, "
+                    "then provide your final answer."
+                ),
+            }
+            if msgs and msgs[0].get("role") == "system":
+                msgs[0]["content"] += "\n\n" + system_inject["content"]
+            else:
+                msgs.insert(0, system_inject)
+    return msgs
+
+
+def strip_think_tags(text: str):
+    """Return (thinking_text, answer_text)."""
+    import re
+    think_parts = re.findall(r"<think>(.*?)</think>", text, re.DOTALL)
+    answer = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    thinking = "\n\n".join(think_parts).strip()
+    return thinking, answer
+
+
+class InferenceWorker(QThread):
+    token_received = Signal(str)
+    think_token_received = Signal(str)
+    finished = Signal(str)
+    error = Signal(str)
+
+    def __init__(self, model_manager, messages, gen_settings):
+        super().__init__()
+        self._mm = model_manager
+        self._messages = messages
+        self._gen = gen_settings
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        try:
+            full_text = ""
+            _in_think = False
+            _think_buf = ""
+            _ans_buf = ""
+
+            for chunk in self._mm.stream(self._messages, self._gen):
+                if self._stop:
+                    break
+                tok = chunk
+                full_text += tok
+
+                # Route thinking tokens
+                combined = _think_buf + _ans_buf + tok
+                if not _in_think:
+                    if "<think>" in combined:
+                        _in_think = True
+                        before, _, after = combined.partition("<think>")
+                        if before:
+                            self.token_received.emit(before)
+                        _think_buf = after
+                    else:
+                        _ans_buf += tok
+                        self.token_received.emit(tok)
+                else:
+                    _think_buf += tok
+                    if "</think>" in _think_buf:
+                        _in_think = False
+                        think_content, _, after = _think_buf.partition("</think>")
+                        self.think_token_received.emit(think_content)
+                        _think_buf = ""
+                        _ans_buf = after
+                        if after:
+                            self.token_received.emit(after)
+                    else:
+                        self.think_token_received.emit(tok)
+
+            self.finished.emit(full_text)
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class ModelManager:
+    def __init__(self):
+        self._model = None
+        self._model_path = ""
+        self._n_ctx = 4096
+
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+    def load(self, path: str, n_ctx: int = 4096, n_threads: int = 4,
+             n_gpu_layers: int = 0, use_mmap: bool = True, use_mlock: bool = False):
+        self.unload()
+        from llama_cpp import Llama
+        self._model = Llama(
+            model_path=path,
+            n_ctx=n_ctx,
+            n_threads=n_threads,
+            n_gpu_layers=n_gpu_layers,
+            use_mmap=use_mmap,
+            use_mlock=use_mlock,
+            verbose=False,
+        )
+        self._model_path = path
+        self._n_ctx = n_ctx
+
+    def unload(self):
+        if self._model is not None:
+            del self._model
+            self._model = None
+            self._model_path = ""
+
+    def model_name(self) -> str:
+        return os.path.basename(self._model_path) if self._model_path else ""
+
+    def stream(self, messages: List[Dict], gen_settings: Dict):
+        if self._model is None:
+            raise RuntimeError("No model loaded")
+        for chunk in self._model.create_chat_completion(
+            messages=messages,
+            max_tokens=gen_settings.get("max_tokens", 2048),
+            temperature=gen_settings.get("temperature", 0.7),
+            top_p=gen_settings.get("top_p", 0.9),
+            top_k=gen_settings.get("top_k", 40),
+            repeat_penalty=gen_settings.get("repeat_penalty", 1.1),
+            stream=True,
+        ):
+            delta = chunk["choices"][0]["delta"]
+            if "content" in delta and delta["content"]:
+                yield delta["content"]
+
+    def complete(self, messages: List[Dict], gen_settings: Dict) -> str:
+        if self._model is None:
+            raise RuntimeError("No model loaded")
+        result = self._model.create_chat_completion(
+            messages=messages,
+            max_tokens=gen_settings.get("max_tokens", 2048),
+            temperature=gen_settings.get("temperature", 0.7),
+            top_p=gen_settings.get("top_p", 0.9),
+            stream=False,
+        )
+        return result["choices"][0]["message"]["content"]
+
+    def save_state(self) -> Optional[bytes]:
+        if self._model is None:
+            return None
+        try:
+            return self._model.save_state()
+        except Exception:
+            return None
+
+    def load_state(self, state: bytes):
+        if self._model is None or state is None:
+            return
+        try:
+            self._model.load_state(state)
+        except Exception:
+            pass
+
+    def reset_kv(self):
+        if self._model is None:
+            return
+        try:
+            self._model.reset()
+        except Exception:
+            try:
+                self._model._ctx.kv_cache_clear()
+            except Exception:
+                pass
+
+    def context_info(self):
+        if self._model is None:
+            return {"used": 0, "total": self._n_ctx, "ratio": 0.0}
+        try:
+            used = self._model.n_tokens
+            total = self._n_ctx
+            return {"used": used, "total": total, "ratio": used / max(total, 1)}
+        except Exception:
+            return {"used": 0, "total": self._n_ctx, "ratio": 0.0}
+
+
+import os

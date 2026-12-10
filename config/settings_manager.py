@@ -1,0 +1,180 @@
+import json
+import os
+import uuid
+from pathlib import Path
+
+DEFAULT_SETTINGS = {
+    "appearance": {
+        "accent": "#2563eb",
+        "font_size": 14,
+    },
+    "model": {
+        "path": "",
+        "n_ctx": 8192,
+        "n_threads": 4,
+        "n_gpu_layers": 0,
+        "use_mmap": True,
+        "use_mlock": False,
+        "memory_mode": "ram_ssd",  # full_ram | ram_ssd | ssd_only
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "top_k": 40,
+        "repeat_penalty": 1.1,
+        "max_tokens": 2048,
+    },
+    "api_server": {
+        "enabled": True,
+        "port": 1234,
+        "api_key": "",
+    },
+    "mcp_servers": [],
+    "thinking_mode": "medium",
+    "auto_configured": False,
+}
+
+MCP_PRESETS = {
+    "GitHub": {
+        "name": "GitHub",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-github"],
+        "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": ""},
+    },
+    "Google Drive": {
+        "name": "Google Drive",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-gdrive"],
+        "env": {},
+    },
+    "Google Docs": {
+        "name": "Google Docs",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-gdocs"],
+        "env": {},
+    },
+    "Google Sheets": {
+        "name": "Google Sheets",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-gsheets"],
+        "env": {},
+    },
+    "Figma": {
+        "name": "Figma",
+        "transport": "sse",
+        "url": "https://mcp.figma.com/sse",
+        "headers": {"Authorization": "Bearer YOUR_FIGMA_TOKEN"},
+    },
+    "Webflow": {
+        "name": "Webflow",
+        "transport": "sse",
+        "url": "https://mcp.webflow.com/sse",
+        "headers": {"Authorization": "Bearer YOUR_WEBFLOW_TOKEN"},
+    },
+    "Mangools": {
+        "name": "Mangools",
+        "transport": "sse",
+        "url": "https://api.mangools.com/mcp/sse",
+        "headers": {"Authorization": "Bearer YOUR_MANGOOLS_TOKEN"},
+    },
+    "Claude Desktop": {
+        "name": "Claude Desktop",
+        "transport": "stdio",
+        "command": "claude",
+        "args": ["mcp", "serve"],
+        "env": {},
+    },
+}
+
+
+class SettingsManager:
+    def __init__(self):
+        self.base_dir = Path.home() / ".nexus"
+        self.base_dir.mkdir(exist_ok=True)
+        (self.base_dir / "conversations").mkdir(exist_ok=True)
+        (self.base_dir / "kvcache").mkdir(exist_ok=True)
+        self.settings_path = self.base_dir / "settings.json"
+        self._settings = self._load()
+
+    def _load(self):
+        if self.settings_path.exists():
+            try:
+                with open(self.settings_path) as f:
+                    data = json.load(f)
+                return self._merge(DEFAULT_SETTINGS, data)
+            except Exception:
+                pass
+        return dict(DEFAULT_SETTINGS)
+
+    def _merge(self, defaults, overrides):
+        result = dict(defaults)
+        for k, v in overrides.items():
+            if k in result and isinstance(result[k], dict) and isinstance(v, dict):
+                result[k] = self._merge(result[k], v)
+            else:
+                result[k] = v
+        return result
+
+    def get(self, key, default=None):
+        keys = key.split(".")
+        val = self._settings
+        for k in keys:
+            if isinstance(val, dict):
+                val = val.get(k, default)
+            else:
+                return default
+        return val
+
+    def set(self, key, value):
+        keys = key.split(".")
+        d = self._settings
+        for k in keys[:-1]:
+            d = d.setdefault(k, {})
+        d[keys[-1]] = value
+        self.save()
+
+    def save(self):
+        with open(self.settings_path, "w") as f:
+            json.dump(self._settings, f, indent=2)
+
+    def all(self):
+        return self._settings
+
+    # Conversation management
+
+    def new_conversation(self, title="New Chat"):
+        conv = {
+            "id": str(uuid.uuid4()),
+            "title": title,
+            "messages": [],
+            "current_branch": "main",
+            "branches": {"main": {"name": "main", "messages": [], "fork_at": 0}},
+            "messages_by_branch": {"main": []},
+        }
+        return conv
+
+    def save_conversation(self, conv):
+        path = self.base_dir / "conversations" / f"{conv['id']}.json"
+        with open(path, "w") as f:
+            json.dump(conv, f, indent=2)
+
+    def load_conversations(self):
+        convs = []
+        conv_dir = self.base_dir / "conversations"
+        for p in sorted(conv_dir.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+            try:
+                with open(p) as f:
+                    convs.append(json.load(f))
+            except Exception:
+                pass
+        return convs
+
+    def delete_conversation(self, conv_id):
+        path = self.base_dir / "conversations" / f"{conv_id}.json"
+        if path.exists():
+            path.unlink()
+        kv_dir = self.base_dir / "kvcache"
+        for p in kv_dir.glob(f"{conv_id}_*.bin"):
+            p.unlink()
