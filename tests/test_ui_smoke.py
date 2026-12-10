@@ -413,3 +413,55 @@ class TestSearchDialog:
         from ui.search_dialog import SearchDialog
         d = SearchDialog(self._sm())
         assert hasattr(d, "conversation_selected")
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestQuickBar:
+    def test_instantiates(self):
+        from ui.quick_bar import QuickBar
+        qb = QuickBar()
+        assert qb is not None
+
+    def test_has_input_field(self):
+        from ui.quick_bar import QuickBar
+        from PySide6.QtWidgets import QLineEdit
+        qb = QuickBar()
+        assert qb.findChild(QLineEdit) is not None
+
+    def test_has_list_widget(self):
+        from ui.quick_bar import QuickBar
+        from PySide6.QtWidgets import QListWidget
+        qb = QuickBar()
+        assert qb.findChild(QListWidget) is not None
+
+    def test_signals_exist(self):
+        from ui.quick_bar import QuickBar
+        qb = QuickBar()
+        assert hasattr(qb, "query_submitted")
+        assert hasattr(qb, "action_selected")
+        assert hasattr(qb, "dismissed")
+
+    def test_shows_built_in_actions_when_empty(self):
+        from ui.quick_bar import QuickBar
+        from PySide6.QtWidgets import QListWidget
+        qb = QuickBar()
+        lst = qb.findChild(QListWidget)
+        assert lst.count() > 0  # actions pre-populated
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestScreenCapture:
+    def test_instantiates(self):
+        from backend.screen_capture import ScreenCapture
+        sc = ScreenCapture()
+        assert sc is not None
+
+    def test_captured_signal_exists(self):
+        from backend.screen_capture import ScreenCapture
+        sc = ScreenCapture()
+        assert hasattr(sc, "captured")
+
+    def test_cancelled_signal_exists(self):
+        from backend.screen_capture import ScreenCapture
+        sc = ScreenCapture()
+        assert hasattr(sc, "cancelled")

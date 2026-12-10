@@ -759,3 +759,82 @@ class TestConversationSearch:
         results_lower = _search_conversations(self._sm_with_convs(), "python")
         results_upper = _search_conversations(self._sm_with_convs(), "PYTHON")
         assert len(results_lower) == len(results_upper)
+
+
+# ── Phase 2 tests ─────────────────────────────────────────────────────────────
+
+class TestQuickActions:
+    def test_built_in_actions_non_empty(self):
+        from backend.quick_actions import BUILT_IN_ACTIONS
+        assert len(BUILT_IN_ACTIONS) > 0
+
+    def test_all_actions_have_required_fields(self):
+        from backend.quick_actions import BUILT_IN_ACTIONS
+        for a in BUILT_IN_ACTIONS:
+            assert a.id and a.label and a.icon
+            assert "{text}" in a.user_template
+
+    def test_get_action_found(self):
+        from backend.quick_actions import get_action
+        a = get_action("summarize")
+        assert a is not None
+        assert a.id == "summarize"
+
+    def test_get_action_missing(self):
+        from backend.quick_actions import get_action
+        assert get_action("nonexistent") is None
+
+    def test_build_messages_inserts_text(self):
+        from backend.quick_actions import get_action, build_messages
+        action = get_action("summarize")
+        msgs = build_messages(action, "hello world")
+        user_msg = next(m for m in msgs if m["role"] == "user")
+        assert "hello world" in user_msg["content"]
+
+    def test_build_messages_has_system(self):
+        from backend.quick_actions import get_action, build_messages
+        action = get_action("fix_grammar")
+        msgs = build_messages(action, "text")
+        assert any(m["role"] == "system" for m in msgs)
+
+    def test_explain_code_wraps_in_fence(self):
+        from backend.quick_actions import get_action, build_messages
+        action = get_action("explain_code")
+        msgs = build_messages(action, "print('hi')")
+        user_msg = next(m for m in msgs if m["role"] == "user")
+        assert "```" in user_msg["content"]
+
+
+class TestOcrEngine:
+    def test_is_available_returns_bool(self):
+        from backend.ocr_engine import is_available
+        assert isinstance(is_available(), bool)
+
+    def test_ocr_nonexistent_path_returns_empty(self):
+        from backend.ocr_engine import ocr_image
+        result = ocr_image("/nonexistent/path/image.png")
+        assert result == ""
+
+    def test_ocr_accepts_string_path(self):
+        from backend.ocr_engine import ocr_image
+        # Should not raise even when file doesn't exist
+        result = ocr_image("/tmp/no_such_file.png")
+        assert isinstance(result, str)
+
+
+class TestHotkeyManager:
+    def test_instantiates(self):
+        from backend.hotkey_manager import HotkeyManager
+        hk = HotkeyManager()
+        assert hk is not None
+
+    def test_has_signals(self):
+        from backend.hotkey_manager import HotkeyManager
+        hk = HotkeyManager()
+        assert hasattr(hk, "quick_bar_triggered")
+        assert hasattr(hk, "selection_triggered")
+
+    def test_stop_before_start_safe(self):
+        from backend.hotkey_manager import HotkeyManager
+        hk = HotkeyManager()
+        hk.stop()  # Should not raise

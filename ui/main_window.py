@@ -19,6 +19,10 @@ from backend.project_system import ProjectManager
 from backend.auto_updater import UpdateDownloader, apply_update
 from ui.first_run_wizard import FirstRunWizard
 from ui.tray_icon import NexusTrayIcon
+from ui.quick_bar import QuickBar
+from backend.hotkey_manager import HotkeyManager
+from backend.screen_capture import ScreenCapture
+from backend.quick_actions import get_action, build_messages
 
 
 class MainWindow(QMainWindow):
@@ -58,6 +62,18 @@ class MainWindow(QMainWindow):
 
         if not self._sm.get("first_run_complete", False):
             QTimer.singleShot(200, self._show_first_run)
+
+        self._quick_bar = QuickBar(None)
+        self._quick_bar.query_submitted.connect(self._on_quick_query)
+        self._quick_bar.action_selected.connect(self._on_quick_action)
+
+        self._hotkeys = HotkeyManager(self)
+        self._hotkeys.quick_bar_triggered.connect(self._quick_bar.show_at_center)
+        self._hotkeys.selection_triggered.connect(self._on_selection_hotkey)
+        self._hotkeys.start()
+
+        self._screen_capture = ScreenCapture()
+        self._screen_capture.captured.connect(self._on_screen_captured)
 
     # ── First-run wizard ──────────────────────────────────────────────────────
 
@@ -204,6 +220,8 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._close_current_chat)
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._open_download)
+        QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(self._start_screen_capture)
+        QShortcut(QKeySequence("Ctrl+Space"), self).activated.connect(self._quick_bar.show_at_center)
 
     # ── Status / model ────────────────────────────────────────────────────────
 
@@ -632,6 +650,7 @@ class MainWindow(QMainWindow):
     def _quit_app(self):
         self._save_current()
         self._mcpm.disconnect_all()
+        self._hotkeys.stop()
         from PySide6.QtWidgets import QApplication
         QApplication.instance().quit()
 
@@ -654,6 +673,46 @@ class MainWindow(QMainWindow):
                 if reply == QMessageBox.Yes:
                     self._load_model_with_autotune(path)
                 break
+
+    # ── Quick bar / hotkeys ───────────────────────────────────────────────────
+
+    def _on_quick_query(self, text: str):
+        """Open a new chat with the given question pre-submitted."""
+        self._show_from_tray()
+        self._new_chat()
+        self.chat.send_message(text)
+
+    def _on_quick_action(self, action_id: str, clipboard_text: str):
+        """Run a quick action against clipboard text in a new chat."""
+        action = get_action(action_id)
+        if not action or not clipboard_text:
+            return
+        self._show_from_tray()
+        self._new_chat()
+        messages = build_messages(action, clipboard_text)
+        # Inject system prompt then send user turn
+        self.chat.send_message(messages[-1]["content"])
+
+    def _on_selection_hotkey(self):
+        """Ctrl+Shift+N: show quick bar pre-loaded with clipboard text."""
+        clip = __import__("PySide6.QtWidgets", fromlist=["QApplication"]).QApplication.clipboard().text().strip()
+        if clip:
+            self._quick_bar.show_with_selection(clip)
+        else:
+            self._quick_bar.show_at_center()
+
+    def _start_screen_capture(self):
+        self._screen_capture.start()
+
+    def _on_screen_captured(self, pixmap):
+        """OCR the captured region and open a quick bar pre-filled with the text."""
+        from backend.ocr_engine import ocr_image
+        text = ocr_image(pixmap)
+        if text.strip():
+            self._quick_bar.show_with_selection(text.strip())
+        else:
+            QMessageBox.information(self, "Screen Capture",
+                "No text found in the selected region.")
 
     def closeEvent(self, event):
         if self._sm.get("minimize_to_tray", True):
