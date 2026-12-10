@@ -40,6 +40,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Nexus")
         self.setMinimumSize(1050, 700)
+        self.setAcceptDrops(True)
         self._apply_theme()
         self._build_menu()
         self._setup_ui()
@@ -633,6 +634,26 @@ class MainWindow(QMainWindow):
         self._mcpm.disconnect_all()
         from PySide6.QtWidgets import QApplication
         QApplication.instance().quit()
+
+    # ── Drag-and-drop ─────────────────────────────────────────────────────────
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.toLocalFile().lower().endswith('.gguf'):
+                    event.acceptProposedAction()
+                    return
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+            if path.lower().endswith('.gguf'):
+                reply = QMessageBox.question(self, "Load Model",
+                    f"Load {Path(path).name}?",
+                    QMessageBox.Yes | QMessageBox.No)
+                if reply == QMessageBox.Yes:
+                    self._load_model_with_autotune(path)
+                break
 
     def closeEvent(self, event):
         if self._sm.get("minimize_to_tray", True):
