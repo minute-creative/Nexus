@@ -692,17 +692,17 @@ class SettingsDialog(QDialog):
 
     def _auto_configure(self):
         from backend.hardware_detector import detect_system
-        from backend.auto_tuner import auto_tune, format_tune_result
+        from backend.auto_tuner import auto_tune
 
         path = self.model_path_edit.text().strip()
         model_name = ""
         if path:
-            from pathlib import Path
-            model_name = Path(path).stem
+            from pathlib import Path as P
+            model_name = P(path).stem
 
         try:
             hw = detect_system()
-            result = auto_tune(hw, model_name)
+            result = auto_tune(hw, model_name=model_name, model_path=path)
 
             # Apply to UI
             self.sys_threads_spin.setValue(result.n_threads)
@@ -717,6 +717,7 @@ class SettingsDialog(QDialog):
             # Save
             self._sm.set("model.n_ctx", result.n_ctx)
             self._sm.set("model.n_threads", result.n_threads)
+            self._sm.set("model.n_batch", result.n_batch)
             self._sm.set("model.n_gpu_layers", result.n_gpu_layers)
             self._sm.set("model.backend", result.backend)
             self._sm.set("model.auto_gpu_layers", True)
@@ -728,7 +729,8 @@ class SettingsDialog(QDialog):
                 f"✓ Auto-configured:\n"
                 f"  Backend: {result.backend.upper()}"
                 f"{' (' + result.gpu_name + ')' if result.gpu_name else ''}\n"
-                f"  GPU layers: {result.n_gpu_layers} · Threads: {result.n_threads} · Context: {result.n_ctx}\n"
+                f"  GPU layers: {result.n_gpu_layers} · Threads: {result.n_threads}\n"
+                f"  Batch: {result.n_batch} · Context: {result.n_ctx}\n"
                 f"{explanation}"
             )
             self.auto_status.setStyleSheet("color: #22c55e; font-size: 12px;")

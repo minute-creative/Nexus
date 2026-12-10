@@ -197,6 +197,26 @@ class MainWindow(QMainWindow):
         path = str(match)
         if path == self._sm.get("model.path", ""):
             return
+        self._load_model_with_autotune(path)
+
+    def _load_model_with_autotune(self, path: str):
+        """Load a model with auto-tuned settings based on hardware + GGUF metadata."""
+        # Auto-tune if enabled
+        if self._sm.get("model.auto_threads", True) or self._sm.get("model.auto_gpu_layers", True):
+            try:
+                from backend.hardware_detector import detect_system
+                from backend.auto_tuner import auto_tune
+                hw = detect_system()
+                result = auto_tune(hw, model_name=Path(path).stem, model_path=path)
+                if self._sm.get("model.auto_threads", True):
+                    self._sm.set("model.n_threads", result.n_threads)
+                if self._sm.get("model.auto_gpu_layers", True):
+                    self._sm.set("model.n_gpu_layers", result.n_gpu_layers)
+                self._sm.set("model.n_ctx", result.n_ctx)
+                self._sm.set("model.n_batch", result.n_batch)
+            except Exception:
+                pass
+
         try:
             if self._mm.is_loaded():
                 self._mm.unload()
@@ -239,18 +259,7 @@ class MainWindow(QMainWindow):
         path = self._model_combo.itemData(idx)
         if not path or path == self._sm.get("model.path", ""):
             return
-        try:
-            if self._mm.is_loaded():
-                self._mm.unload()
-            self._mm.load(path,
-                          n_ctx=self._sm.get("model.n_ctx", 8192),
-                          n_threads=self._sm.get("model.n_threads", 4),
-                          n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
-                          use_mmap=True, use_mlock=False)
-            self._sm.set("model.path", path)
-            self._update_status()
-        except Exception as e:
-            QMessageBox.warning(self, "Load Failed", str(e))
+        self._load_model_with_autotune(path)
 
     # ── Conversations ─────────────────────────────────────────────────────────
 
