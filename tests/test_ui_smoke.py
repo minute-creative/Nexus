@@ -312,3 +312,47 @@ class TestChatInput:
         from ui.chat_widget import ChatInput
         c = ChatInput()
         assert c.acceptDrops()
+
+
+# ── First Run Wizard ──────────────────────────────────────────────────────────
+
+class TestFirstRunWizard:
+    def _sm(self):
+        sm = MagicMock()
+        sm.get.return_value = False
+        return sm
+
+    def test_wizard_instantiates(self):
+        from ui.first_run_wizard import FirstRunWizard
+        w = FirstRunWizard(self._sm())
+        assert w is not None
+
+    def test_wizard_has_three_pages(self):
+        from ui.first_run_wizard import FirstRunWizard
+        w = FirstRunWizard(self._sm())
+        assert w.pageIds().__len__() == 3
+
+    def test_welcome_page_instantiates(self):
+        from ui.first_run_wizard import WelcomePage
+        p = WelcomePage()
+        assert p is not None
+
+    def test_hardware_page_instantiates(self):
+        from ui.first_run_wizard import HardwarePage, FirstRunWizard
+        wiz = FirstRunWizard(self._sm())
+        p = HardwarePage(wiz)
+        assert p is not None
+        assert not p.isComplete()
+
+    def test_download_page_instantiates(self):
+        from ui.first_run_wizard import DownloadPage, FirstRunWizard
+        wiz = FirstRunWizard(self._sm())
+        p = DownloadPage(wiz, self._sm())
+        assert p is not None
+        assert not p.isComplete()
+
+    def test_wizard_button_text_set(self):
+        from ui.first_run_wizard import FirstRunWizard
+        from PySide6.QtWidgets import QWizard
+        w = FirstRunWizard(self._sm())
+        assert "Start Chatting" in w.buttonText(QWizard.FinishButton)

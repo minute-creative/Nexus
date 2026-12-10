@@ -17,6 +17,7 @@ from ui.project_panel import ProjectPanel
 from ui.theme import stylesheet
 from backend.project_system import ProjectManager
 from backend.auto_updater import UpdateDownloader, apply_update
+from ui.first_run_wizard import FirstRunWizard
 
 
 class MainWindow(QMainWindow):
@@ -45,6 +46,21 @@ class MainWindow(QMainWindow):
         self._load_all_conversations()
         self._refresh_projects()
         self._new_chat()
+
+        if not self._sm.get("first_run_complete", False):
+            QTimer.singleShot(200, self._show_first_run)
+
+    # ── First-run wizard ──────────────────────────────────────────────────────
+
+    def _show_first_run(self):
+        wizard = FirstRunWizard(self._sm, self)
+        wizard.completed.connect(self._on_first_run_complete)
+        wizard.exec()
+
+    def _on_first_run_complete(self, model_path: str):
+        if model_path:
+            self._load_model_with_autotune(model_path)
+        self._update_status()
 
     # ── Theme ─────────────────────────────────────────────────────────────────
 

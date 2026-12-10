@@ -544,3 +544,70 @@ class TestConversationImport:
             json.dump(data, f)
         convs = auto_import(path)
         assert len(convs) >= 1
+
+
+# ── Model Recommender ─────────────────────────────────────────────────────────
+
+class TestModelRecommender:
+    def _hw(self, ram_mb=16384, vram_mb=0, gpu_vendor="none"):
+        from backend.hardware_detector import SystemInfo, CPUInfo, GPUInfo
+        hw = SystemInfo()
+        hw.cpu = CPUInfo(cores_physical=4, cores_logical=8)
+        hw.ram_total_mb = ram_mb
+        hw.ram_available_mb = ram_mb
+        if vram_mb > 0:
+            g = GPUInfo(name="Test GPU", vendor=gpu_vendor, vram_mb=vram_mb)
+            g.cuda_available = (gpu_vendor == "nvidia")
+            hw.gpus = [g]
+            hw.recommended_gpu_index = 0
+        return hw
+
+    def test_always_returns_at_least_one(self):
+        from backend.model_recommender import recommend
+        # Even 4GB RAM should get a result (fallback)
+        hw = self._hw(ram_mb=3000)
+        recs = recommend(hw)
+        assert len(recs) >= 1
+
+    def test_recommends_small_model_for_4gb_ram(self):
+        from backend.model_recommender import recommend
+        # 4GB RAM: only the ~2.3GB model fits (4/1.3 ≈ 3.07 GB max)
+        hw = self._hw(ram_mb=4096)
+        recs = recommend(hw)
+        assert len(recs) >= 1
+        best = recs[0]
+        assert best.size_gb <= 3.5
+
+    def test_recommends_large_model_for_32gb_ram(self):
+        from backend.model_recommender import recommend
+        hw = self._hw(ram_mb=32768)
+        recs = recommend(hw)
+        assert len(recs) >= 1
+        # Should offer best tier
+        tiers = [r.quality_tier for r in recs]
+        assert "best" in tiers
+
+    def test_vram_accelerated_has_higher_tps(self):
+        from backend.model_recommender import recommend
+        hw_cpu = self._hw(ram_mb=16384)
+        hw_gpu = self._hw(ram_mb=16384, vram_mb=8192, gpu_vendor="nvidia")
+        recs_cpu = recommend(hw_cpu)
+        recs_gpu = recommend(hw_gpu)
+        # GPU variant should report higher TPS for the same model
+        if recs_cpu and recs_gpu:
+            assert recs_gpu[0].estimated_tps >= recs_cpu[0].estimated_tps
+
+    def test_fits_in_ram_flag(self):
+        from backend.model_recommender import recommend
+        hw = self._hw(ram_mb=16384)
+        recs = recommend(hw)
+        for r in recs:
+            assert r.fits_in_ram is True
+
+    def test_models_sorted_best_first(self):
+        from backend.model_recommender import recommend
+        hw = self._hw(ram_mb=32768)
+        recs = recommend(hw)
+        tier_order = {"best": 0, "balanced": 1, "lightweight": 2, "minimal": 3}
+        tiers = [tier_order.get(r.quality_tier, 99) for r in recs]
+        assert tiers == sorted(tiers)

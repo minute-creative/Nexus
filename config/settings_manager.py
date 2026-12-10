@@ -30,6 +30,7 @@ DEFAULT_SETTINGS = {
     "mcp_servers": [],
     "thinking_mode": "medium",
     "auto_configured": False,
+    "first_run_complete": False,
     "prompt_templates": [],
     "workspaces": [],
     "default_system_prompt": "",
