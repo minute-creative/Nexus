@@ -18,6 +18,7 @@ from ui.theme import stylesheet
 from backend.project_system import ProjectManager
 from backend.auto_updater import UpdateDownloader, apply_update
 from ui.first_run_wizard import FirstRunWizard
+from ui.tray_icon import NexusTrayIcon
 
 
 class MainWindow(QMainWindow):
@@ -46,6 +47,12 @@ class MainWindow(QMainWindow):
         self._load_all_conversations()
         self._refresh_projects()
         self._new_chat()
+
+        self._tray = NexusTrayIcon(self)
+        self._tray.show_requested.connect(self._show_from_tray)
+        self._tray.quit_requested.connect(self._quit_app)
+        self._tray.new_chat_requested.connect(self._new_chat)
+        self._tray.show()
 
         if not self._sm.get("first_run_complete", False):
             QTimer.singleShot(200, self._show_first_run)
@@ -162,6 +169,8 @@ class MainWindow(QMainWindow):
         self.chat.btn_browser.clicked.connect(self._open_browser)
         self.chat.title_changed.connect(self._on_title_changed)
         self.chat.thinking_bar.model_switch_requested.connect(self._on_picker_model_switch)
+        self.chat.generation_state_changed.connect(
+            lambda g: self._tray.set_generating(g) if hasattr(self, '_tray') else None)
         self._sync_picker_models()
 
     def _setup_shortcuts(self):
@@ -176,10 +185,12 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"Model: {name}")
             self.sidebar.set_model_label(f"● {name}")
             self.chat.thinking_bar.set_model(name)
+            self._tray.set_status(f"Model: {name}")
         else:
             self.status.showMessage("No model loaded — press ↓ to download or ⚙ to configure")
             self.sidebar.set_model_label("No model loaded")
             self.chat.thinking_bar.set_model("")
+            self._tray.set_status("No model loaded")
         self._refresh_model_combo()
         self._sync_picker_models()
 
@@ -570,9 +581,28 @@ class MainWindow(QMainWindow):
         self._browser_window.show()
         self._browser_window.raise_()
 
-    # ── Close ─────────────────────────────────────────────────────────────────
+    # ── Tray & close ─────────────────────────────────────────────────────────
 
-    def closeEvent(self, event):
+    def _show_from_tray(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_app(self):
         self._save_current()
         self._mcpm.disconnect_all()
-        super().closeEvent(event)
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance().quit()
+
+    def closeEvent(self, event):
+        if self._sm.get("minimize_to_tray", True):
+            event.ignore()
+            self.hide()
+            from PySide6.QtWidgets import QSystemTrayIcon
+            self._tray.showMessage(
+                "Nexus", "Running in background. Click the tray icon to reopen.",
+                QSystemTrayIcon.Information, 2000)
+        else:
+            self._save_current()
+            self._mcpm.disconnect_all()
+            super().closeEvent(event)

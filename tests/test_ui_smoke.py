@@ -356,3 +356,31 @@ class TestFirstRunWizard:
         from PySide6.QtWidgets import QWizard
         w = FirstRunWizard(self._sm())
         assert "Start Chatting" in w.buttonText(QWizard.FinishButton)
+
+
+# ── Tray Icon ─────────────────────────────────────────────────────────────────
+
+class TestTrayIcon:
+    def test_instantiates(self):
+        from ui.tray_icon import NexusTrayIcon
+        t = NexusTrayIcon()
+        assert t is not None
+
+    def test_has_context_menu(self):
+        from ui.tray_icon import NexusTrayIcon
+        t = NexusTrayIcon()
+        assert t.contextMenu() is not None
+
+    def test_status_updates(self):
+        from ui.tray_icon import NexusTrayIcon
+        t = NexusTrayIcon()
+        t.set_status("Model: Llama 3.1 8B")
+        assert t._status_action.text() == "Model: Llama 3.1 8B"
+
+    def test_generating_tooltip(self):
+        from ui.tray_icon import NexusTrayIcon
+        t = NexusTrayIcon()
+        t.set_generating(True)
+        assert "Generating" in t.toolTip()
+        t.set_generating(False)
+        assert "Ready" in t.toolTip()

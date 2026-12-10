@@ -31,6 +31,7 @@ DEFAULT_SETTINGS = {
     "thinking_mode": "medium",
     "auto_configured": False,
     "first_run_complete": False,
+    "minimize_to_tray": True,
     "prompt_templates": [],
     "workspaces": [],
     "default_system_prompt": "",

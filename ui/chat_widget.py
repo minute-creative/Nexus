@@ -593,7 +593,8 @@ class ChatInput(QPlainTextEdit):
 # ── Main chat widget ───────────────────────────────────────────────────────────
 
 class ChatWidget(QWidget):
-    title_changed = Signal(str)   # emitted after auto-title
+    title_changed = Signal(str)        # emitted after auto-title
+    generation_state_changed = Signal(bool)  # True=started, False=finished
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
@@ -1183,6 +1184,7 @@ class ChatWidget(QWidget):
         self.btn_send.setVisible(not generating)
         self.btn_stop.setVisible(generating)
         self.input.setEnabled(not generating)
+        self.generation_state_changed.emit(generating)
 
     def _show_system_message(self, text: str):
         lbl = QLabel(text)
