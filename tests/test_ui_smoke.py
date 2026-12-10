@@ -145,13 +145,13 @@ class TestMessageBubble:
     def test_thinking_hidden_initially(self):
         from ui.chat_widget import MessageBubble
         b = MessageBubble("assistant", 0)
-        assert not b.think_container.isVisible()
+        assert b.think_container.isHidden()
 
     def test_thinking_shows_on_append(self):
         from ui.chat_widget import MessageBubble
         b = MessageBubble("assistant", 0)
         b.append_think("reasoning...")
-        assert b.think_container.isVisible()
+        assert not b.think_container.isHidden()
 
 
 class TestModelEffortPicker:
