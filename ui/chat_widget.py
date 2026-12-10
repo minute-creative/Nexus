@@ -1,96 +1,71 @@
+import base64
 import re
+from pathlib import Path
+
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QScrollArea, QPlainTextEdit, QTextBrowser, QFrame, QSizePolicy,
+    QScrollArea, QPlainTextEdit, QTextBrowser, QSizePolicy,
+    QFileDialog, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
+    QApplication,
 )
-from PySide6.QtCore import Qt, Signal, QSize
-from PySide6.QtGui import QKeyEvent, QFont
+from PySide6.QtCore import Qt, Signal, QSize, QTimer
+from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent
 
 from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
 from backend.context_manager import ContextManager
 
-# Syntax highlighting token colors (dark theme)
-_LANG_KEYWORDS = {
+# ── Syntax highlighting ─────────────────────────────────────────────────────
+
+_LANG_KW = {
     "python": r"\b(def|class|import|from|return|if|elif|else|for|while|try|except|finally|with|as|pass|break|continue|lambda|yield|async|await|True|False|None|and|or|not|in|is)\b",
     "javascript": r"\b(function|const|let|var|return|if|else|for|while|try|catch|finally|class|import|export|from|async|await|new|this|typeof|instanceof|true|false|null|undefined)\b",
     "typescript": r"\b(function|const|let|var|return|if|else|for|while|try|catch|finally|class|import|export|from|async|await|new|this|typeof|interface|type|enum|true|false|null|undefined)\b",
     "bash": r"\b(if|then|else|fi|for|do|done|while|case|esac|function|return|echo|export|source|cd|ls|mkdir|rm|cp|mv)\b",
 }
-
-_CSS_COLORS = {
-    "keyword": "#c792ea",
-    "string": "#c3e88d",
-    "comment": "#546e7a",
-    "number": "#f78c6c",
-    "builtin": "#82aaff",
-    "func": "#82aaff",
-}
+_CLR = {"keyword": "#c792ea", "string": "#c3e88d", "comment": "#546e7a", "number": "#f78c6c"}
 
 
-def _highlight_code(code: str, lang: str) -> str:
+def _highlight(code: str, lang: str) -> str:
     lang = lang.lower().strip()
-    html = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    # Comments
+    h = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     if lang in ("python", "bash", ""):
-        html = re.sub(r"(#[^\n]*)", f'<span style="color:{_CSS_COLORS["comment"]}">\\1</span>', html)
+        h = re.sub(r"(#[^\n]*)", f'<span style="color:{_CLR["comment"]}">\\1</span>', h)
     if lang in ("javascript", "typescript", "java", "c", "cpp", "go"):
-        html = re.sub(r"(//[^\n]*)", f'<span style="color:{_CSS_COLORS["comment"]}">\\1</span>', html)
-        html = re.sub(r"(/\*.*?\*/)", f'<span style="color:{_CSS_COLORS["comment"]}">\\1</span>', html, flags=re.DOTALL)
-
-    # Strings
-    html = re.sub(r'("(?:[^"\\]|\\.)*")', f'<span style="color:{_CSS_COLORS["string"]}">\\1</span>', html)
-    html = re.sub(r"('(?:[^'\\]|\\.)*')", f'<span style="color:{_CSS_COLORS["string"]}">\\1</span>', html)
-
-    # Numbers
-    html = re.sub(r"\b(\d+\.?\d*)\b", f'<span style="color:{_CSS_COLORS["number"]}">\\1</span>', html)
-
-    # Keywords
-    kw_pattern = _LANG_KEYWORDS.get(lang, "")
-    if kw_pattern:
-        html = re.sub(kw_pattern, f'<span style="color:{_CSS_COLORS["keyword"]};font-weight:bold">\\1</span>', html)
-
-    return html.replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
+        h = re.sub(r"(//[^\n]*)", f'<span style="color:{_CLR["comment"]}">\\1</span>', h)
+        h = re.sub(r"(/\*.*?\*/)", f'<span style="color:{_CLR["comment"]}">\\1</span>', h, flags=re.DOTALL)
+    h = re.sub(r'("(?:[^"\\]|\\.)*")', f'<span style="color:{_CLR["string"]}">\\1</span>', h)
+    h = re.sub(r"('(?:[^'\\]|\\.)*')", f'<span style="color:{_CLR["string"]}">\\1</span>', h)
+    h = re.sub(r"\b(\d+\.?\d*)\b", f'<span style="color:{_CLR["number"]}">\\1</span>', h)
+    kw = _LANG_KW.get(lang, "")
+    if kw:
+        h = re.sub(kw, f'<span style="color:{_CLR["keyword"]};font-weight:bold">\\1</span>', h)
+    return h.replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
 
 
 def _md_to_html(text: str) -> str:
-    # Fenced code blocks with syntax highlighting
-    def replace_code_block(m):
-        lang = m.group(1) or ""
-        code = m.group(2)
-        highlighted = _highlight_code(code, lang)
-        lang_label = f'<span style="color:#546e7a;font-size:11px">{lang}</span>' if lang else ""
+    def _code_block(m):
+        lang, code = m.group(1) or "", m.group(2)
+        hl = _highlight(code, lang)
+        lb = f'<span style="color:#546e7a;font-size:11px">{lang}</span>' if lang else ""
         return (
-            f'<div style="background:#0d1117;border:1px solid #27272a;border-radius:8px;'
-            f'margin:8px 0;padding:0">'
-            f'<div style="padding:4px 12px;border-bottom:1px solid #1f1f23;display:flex;justify-content:space-between">'
-            f'{lang_label}</div>'
-            f'<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',\'Fira Code\',Consolas,monospace;'
-            f'font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre-wrap">{highlighted}</pre></div>'
+            f'<div style="background:#0d1117;border:1px solid #27272a;border-radius:8px;margin:8px 0;padding:0">'
+            f'<div style="padding:4px 12px;border-bottom:1px solid #1f1f23">{lb}</div>'
+            f'<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',Consolas,monospace;font-size:13px;'
+            f'line-height:1.5;overflow-x:auto;white-space:pre-wrap">{hl}</pre></div>'
         )
-
-    text = re.sub(r"```(\w*)\n(.*?)```", replace_code_block, text, flags=re.DOTALL)
-
-    # Inline code
+    text = re.sub(r"```(\w*)\n(.*?)```", _code_block, text, flags=re.DOTALL)
     text = re.sub(r"`([^`\n]+)`",
         r'<code style="background:#1e1e2e;border:1px solid #27272a;border-radius:3px;'
         r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#c3e88d">\1</code>', text)
-
-    # Bold / italic
     text = re.sub(r"\*\*\*(.+?)\*\*\*", r"<b><em>\1</em></b>", text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"\*(.+?)\*", r"<em>\1</em>", text)
-
-    # Headings
     text = re.sub(r"^#{3}\s+(.+)$", r'<h3 style="margin:12px 0 4px">\1</h3>', text, flags=re.MULTILINE)
     text = re.sub(r"^#{2}\s+(.+)$", r'<h2 style="margin:14px 0 6px">\1</h2>', text, flags=re.MULTILINE)
     text = re.sub(r"^#{1}\s+(.+)$", r'<h1 style="margin:16px 0 8px">\1</h1>', text, flags=re.MULTILINE)
-
-    # Horizontal rule
     text = re.sub(r"^---$", r'<hr style="border:none;border-top:1px solid #27272a;margin:12px 0">', text, flags=re.MULTILINE)
 
-    # Tables
-    def replace_table(m):
+    def _table(m):
         rows = m.group(0).strip().split("\n")
         html = '<table style="border-collapse:collapse;width:100%;margin:8px 0">'
         for i, row in enumerate(rows):
@@ -98,35 +73,28 @@ def _md_to_html(text: str) -> str:
                 continue
             cells = [c.strip() for c in row.strip().strip("|").split("|")]
             tag = "th" if i == 0 else "td"
-            style = 'style="border:1px solid #27272a;padding:6px 12px;text-align:left;' + \
-                    ('background:#18181b;font-weight:600' if i == 0 else 'background:#0d0d0f') + '"'
+            st = 'background:#18181b;font-weight:600' if i == 0 else 'background:#0d0d0f'
+            style = f'style="border:1px solid #27272a;padding:6px 12px;text-align:left;{st}"'
             html += "<tr>" + "".join(f"<{tag} {style}>{c}</{tag}>" for c in cells) + "</tr>"
-        html += "</table>"
-        return html
+        return html + "</table>"
+    text = re.sub(r"(\|.+\|\n)+", _table, text)
 
-    text = re.sub(r"(\|.+\|\n)+", replace_table, text)
-
-    # Bullet lists
-    def replace_list(m):
+    def _ul(m):
         items = re.findall(r"^[-*]\s+(.+)$", m.group(0), re.MULTILINE)
-        return '<ul style="margin:4px 0;padding-left:20px">' + \
-               "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ul>"
+        return '<ul style="margin:4px 0;padding-left:20px">' + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ul>"
+    text = re.sub(r"((?:^[-*]\s+.+$\n?)+)", _ul, text, flags=re.MULTILINE)
 
-    text = re.sub(r"((?:^[-*]\s+.+$\n?)+)", replace_list, text, flags=re.MULTILINE)
-
-    # Numbered lists
-    def replace_numbered(m):
+    def _ol(m):
         items = re.findall(r"^\d+\.\s+(.+)$", m.group(0), re.MULTILINE)
-        return '<ol style="margin:4px 0;padding-left:20px">' + \
-               "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ol>"
+        return '<ol style="margin:4px 0;padding-left:20px">' + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ol>"
+    text = re.sub(r"((?:^\d+\.\s+.+$\n?)+)", _ol, text, flags=re.MULTILINE)
 
-    text = re.sub(r"((?:^\d+\.\s+.+$\n?)+)", replace_numbered, text, flags=re.MULTILINE)
-
-    # Paragraphs
     text = re.sub(r"\n{2,}", "</p><p>", text)
     text = text.replace("\n", "<br>")
     return f'<p style="margin:0;line-height:1.6">{text}</p>'
 
+
+# ── Thinking bar ─────────────────────────────────────────────────────────────
 
 class ThinkingBar(QWidget):
     mode_changed = Signal(str)
@@ -136,25 +104,19 @@ class ThinkingBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-
         lbl = QLabel("Thinking:")
         lbl.setStyleSheet("font-size: 12px; color: #71717a;")
         layout.addWidget(lbl)
-
         self._buttons = {}
-        icons = {"low": "⚡ Low", "medium": "⚡⚡ Mid", "high": "⚡⚡⚡ High"}
-        for mode, label in icons.items():
+        for mode, label in [("low", "⚡ Low"), ("medium", "⚡⚡ Mid"), ("high", "⚡⚡⚡ High")]:
             btn = QPushButton(label)
             btn.setCheckable(True)
             btn.setFixedHeight(26)
-            btn.setStyleSheet("""
-                QPushButton { font-size: 11px; padding: 2px 8px; border-radius: 4px; }
-                QPushButton:checked { background: #2563eb; color: white; border: none; }
-            """)
+            btn.setStyleSheet("QPushButton{font-size:11px;padding:2px 8px;border-radius:4px}"
+                              "QPushButton:checked{background:#2563eb;color:white;border:none}")
             btn.clicked.connect(lambda _, m=mode: self._select(m))
             self._buttons[mode] = btn
             layout.addWidget(btn)
-
         layout.addStretch()
         self._select("medium")
 
@@ -164,14 +126,58 @@ class ThinkingBar(QWidget):
         self.mode_changed.emit(mode)
 
     def current_mode(self) -> str:
-        for m, btn in self._buttons.items():
-            if btn.isChecked():
-                return m
-        return "medium"
+        return next((m for m, btn in self._buttons.items() if btn.isChecked()), "medium")
 
     def set_mode(self, mode: str):
         self._select(mode)
 
+
+# ── MCP tool approval dialog ─────────────────────────────────────────────────
+
+class ToolApprovalDialog(QDialog):
+    def __init__(self, server: str, tool: str, args: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("MCP Tool Call Approval")
+        self.resize(480, 300)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel(f"<b>{server}</b> wants to call: <code>{tool}</code>"))
+        import json
+        body = QTextEdit()
+        body.setReadOnly(True)
+        body.setPlainText(json.dumps(args, indent=2))
+        body.setStyleSheet("background:#111113;color:#f4f4f5;font-family:Consolas;font-size:12px;border-radius:6px")
+        v.addWidget(body)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Ok).setText("Allow")
+        btns.button(QDialogButtonBox.Cancel).setText("Deny")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        v.addWidget(btns)
+
+
+# ── System prompt dialog ──────────────────────────────────────────────────────
+
+class SystemPromptDialog(QDialog):
+    def __init__(self, current: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("System Prompt")
+        self.resize(500, 320)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel("System prompt for this conversation:"))
+        self._edit = QTextEdit()
+        self._edit.setPlainText(current)
+        self._edit.setPlaceholderText("Leave blank for default…")
+        v.addWidget(self._edit)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        v.addWidget(btns)
+
+    def value(self) -> str:
+        return self._edit.toPlainText().strip()
+
+
+# ── Message bubble ────────────────────────────────────────────────────────────
 
 class MessageBubble(QWidget):
     def __init__(self, role: str, parent=None):
@@ -186,51 +192,62 @@ class MessageBubble(QWidget):
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(6)
 
+        hdr = QHBoxLayout()
         role_label = QLabel("You" if self.role == "user" else "Nexus")
         role_label.setStyleSheet(
-            f"font-size: 12px; font-weight: 600; color: {'#a78bfa' if self.role != 'user' else '#60a5fa'};"
+            f"font-size:12px;font-weight:600;color:{'#a78bfa' if self.role != 'user' else '#60a5fa'}"
         )
-        layout.addWidget(role_label)
+        hdr.addWidget(role_label)
+        hdr.addStretch()
+
+        if self.role == "assistant":
+            btn_copy = QPushButton("⎘ Copy")
+            btn_copy.setFixedHeight(22)
+            btn_copy.setStyleSheet("font-size:11px;color:#52525b;background:transparent;border:none;padding:0 4px")
+            btn_copy.setCursor(Qt.PointingHandCursor)
+            btn_copy.clicked.connect(self._copy)
+            hdr.addWidget(btn_copy)
+        layout.addLayout(hdr)
 
         # Thinking collapsible
         self.think_container = QWidget()
-        think_layout = QVBoxLayout(self.think_container)
-        think_layout.setContentsMargins(0, 0, 0, 0)
-        think_layout.setSpacing(2)
-
-        self.btn_think_toggle = QPushButton("▶ Show thinking")
-        self.btn_think_toggle.setStyleSheet(
-            "font-size: 11px; color: #71717a; background: transparent; border: none; text-align: left; padding: 0;"
-        )
-        self.btn_think_toggle.setCheckable(True)
-        self.btn_think_toggle.clicked.connect(self._toggle_think)
-        think_layout.addWidget(self.btn_think_toggle)
-
+        tl = QVBoxLayout(self.think_container)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(2)
+        self.btn_think = QPushButton("▶ Show thinking")
+        self.btn_think.setStyleSheet("font-size:11px;color:#71717a;background:transparent;border:none;text-align:left;padding:0")
+        self.btn_think.setCheckable(True)
+        self.btn_think.clicked.connect(self._toggle_think)
+        tl.addWidget(self.btn_think)
         self.think_browser = QTextBrowser()
         self.think_browser.setStyleSheet(
-            "background: #111113; border: 1px solid #27272a; border-radius: 6px; "
-            "color: #71717a; font-size: 12px; padding: 8px; font-style: italic;"
+            "background:#111113;border:1px solid #27272a;border-radius:6px;color:#71717a;font-size:12px;padding:8px;font-style:italic"
         )
         self.think_browser.setVisible(False)
         self.think_browser.setMaximumHeight(200)
-        think_layout.addWidget(self.think_browser)
-
+        tl.addWidget(self.think_browser)
         self.think_container.setVisible(False)
         layout.addWidget(self.think_container)
 
-        # Main content
+        # Image preview (for user messages with attachments)
+        self.img_label = QLabel()
+        self.img_label.setVisible(False)
+        layout.addWidget(self.img_label)
+
         self.content = QTextBrowser()
         self.content.setOpenExternalLinks(True)
-        self.content.setStyleSheet("background: transparent; border: none; color: #f4f4f5;")
+        self.content.setStyleSheet("background:transparent;border:none;color:#f4f4f5;")
         self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         layout.addWidget(self.content)
 
-        bg = "#1e1e24" if self.role == "user" else "#111113"
-        self.setStyleSheet(f"background: {bg}; border-radius: 10px;")
+        self.setStyleSheet(f"background:{'#1e1e24' if self.role == 'user' else '#111113'};border-radius:10px")
 
     def _toggle_think(self, checked: bool):
         self.think_browser.setVisible(checked)
-        self.btn_think_toggle.setText("▼ Hide thinking" if checked else "▶ Show thinking")
+        self.btn_think.setText("▼ Hide thinking" if checked else "▶ Show thinking")
+
+    def _copy(self):
+        QApplication.clipboard().setText(self._full_text)
 
     def set_full_text(self, text: str):
         self._full_text = text
@@ -245,9 +262,19 @@ class MessageBubble(QWidget):
         self.think_container.setVisible(True)
         self.think_browser.setPlainText(self._think_text)
 
+    def set_image(self, path: str):
+        pix = QPixmap(path)
+        if not pix.isNull():
+            pix = pix.scaledToWidth(360, Qt.SmoothTransformation)
+            self.img_label.setPixmap(pix)
+            self.img_label.setVisible(True)
+
+
+# ── Chat input with drag & drop support ───────────────────────────────────────
 
 class ChatInput(QPlainTextEdit):
     submit = Signal()
+    image_dropped = Signal(str)  # path
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -255,6 +282,7 @@ class ChatInput(QPlainTextEdit):
         self.setMaximumHeight(120)
         self.setMinimumHeight(44)
         self.document().contentsChanged.connect(self._resize)
+        self.setAcceptDrops(True)
 
     def _resize(self):
         h = min(120, max(44, self.document().size().height() + 20))
@@ -266,8 +294,27 @@ class ChatInput(QPlainTextEdit):
         else:
             super().keyPressEvent(event)
 
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            paths = [u.toLocalFile() for u in event.mimeData().urls()]
+            if any(Path(p).suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp") for p in paths):
+                event.acceptProposedAction()
+                return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event: QDropEvent):
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+            if Path(path).suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+                self.image_dropped.emit(path)
+        event.acceptProposedAction()
+
+
+# ── Main chat widget ───────────────────────────────────────────────────────────
 
 class ChatWidget(QWidget):
+    title_changed = Signal(str)   # emitted after auto-title
+
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
         self._mm = model_manager
@@ -277,6 +324,7 @@ class ChatWidget(QWidget):
         self._conv = None
         self._worker = None
         self._current_bubble = None
+        self._pending_image: str | None = None  # path of attached image
         self._setup_ui()
 
     def _setup_ui(self):
@@ -284,56 +332,58 @@ class ChatWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Top bar
+        # ── Top bar
         topbar = QWidget()
         topbar.setFixedHeight(48)
-        topbar.setStyleSheet("background: #0d0d0f; border-bottom: 1px solid #27272a;")
-        tb_layout = QHBoxLayout(topbar)
-        tb_layout.setContentsMargins(16, 0, 16, 0)
+        topbar.setStyleSheet("background:#0d0d0f;border-bottom:1px solid #27272a")
+        tbl = QHBoxLayout(topbar)
+        tbl.setContentsMargins(16, 0, 16, 0)
 
         self.title_label = QLabel("New Chat")
-        self.title_label.setStyleSheet("font-size: 15px; font-weight: 600;")
-        tb_layout.addWidget(self.title_label)
+        self.title_label.setStyleSheet("font-size:15px;font-weight:600")
+        tbl.addWidget(self.title_label)
 
         self.branch_label = QLabel()
-        self.branch_label.setStyleSheet(
-            "font-size: 11px; color: #71717a; padding: 2px 8px; background: #18181b; border-radius: 4px;"
-        )
+        self.branch_label.setStyleSheet("font-size:11px;color:#71717a;padding:2px 8px;background:#18181b;border-radius:4px")
         self.branch_label.setVisible(False)
-        tb_layout.addWidget(self.branch_label)
+        tbl.addWidget(self.branch_label)
 
-        tb_layout.addStretch()
+        tbl.addStretch()
 
         self.ctx_label = QLabel("0%")
-        self.ctx_label.setStyleSheet("font-size: 11px; color: #52525b;")
-        tb_layout.addWidget(self.ctx_label)
+        self.ctx_label.setStyleSheet("font-size:11px;color:#52525b")
+        tbl.addWidget(self.ctx_label)
+
+        btn_sys = QPushButton("⚙ Sys")
+        btn_sys.setFixedSize(52, 32)
+        btn_sys.setToolTip("Edit system prompt for this conversation")
+        btn_sys.clicked.connect(self._edit_system_prompt)
+        tbl.addWidget(btn_sys)
 
         self.btn_export = QPushButton("↓")
         self.btn_export.setFixedSize(32, 32)
         self.btn_export.setToolTip("Export conversation")
         self.btn_export.clicked.connect(self._export_conversation)
-        tb_layout.addWidget(self.btn_export)
+        tbl.addWidget(self.btn_export)
 
         self.btn_browser = QPushButton("🌐")
         self.btn_browser.setFixedSize(32, 32)
         self.btn_browser.setToolTip("Browser tool")
-        tb_layout.addWidget(self.btn_browser)
+        tbl.addWidget(self.btn_browser)
 
         layout.addWidget(topbar)
 
-        # Compression notice
+        # ── Compression bar
         self.compress_bar = QLabel("⚡ Context compressed to save space")
-        self.compress_bar.setStyleSheet(
-            "background: #1a1a2e; color: #60a5fa; font-size: 11px; padding: 4px 16px; border-bottom: 1px solid #27272a;"
-        )
+        self.compress_bar.setStyleSheet("background:#1a1a2e;color:#60a5fa;font-size:11px;padding:4px 16px;border-bottom:1px solid #27272a")
         self.compress_bar.setVisible(False)
         layout.addWidget(self.compress_bar)
 
-        # Messages scroll area
+        # ── Messages
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet("border: none;")
+        self.scroll.setStyleSheet("border:none")
 
         self.messages_widget = QWidget()
         self.messages_layout = QVBoxLayout(self.messages_widget)
@@ -343,25 +393,48 @@ class ChatWidget(QWidget):
         self.scroll.setWidget(self.messages_widget)
         layout.addWidget(self.scroll, 1)
 
-        # Input area
+        # ── Input area
         input_area = QWidget()
-        input_area.setStyleSheet("background: #0d0d0f; border-top: 1px solid #27272a;")
-        ia_layout = QVBoxLayout(input_area)
-        ia_layout.setContentsMargins(16, 8, 16, 12)
-        ia_layout.setSpacing(6)
+        input_area.setStyleSheet("background:#0d0d0f;border-top:1px solid #27272a")
+        ial = QVBoxLayout(input_area)
+        ial.setContentsMargins(16, 8, 16, 12)
+        ial.setSpacing(6)
 
         self.thinking_bar = ThinkingBar()
-        ia_layout.addWidget(self.thinking_bar)
+        ial.addWidget(self.thinking_bar)
 
         self.mcp_status = QLabel()
-        self.mcp_status.setStyleSheet("font-size: 11px; color: #52525b;")
+        self.mcp_status.setStyleSheet("font-size:11px;color:#52525b")
         self.mcp_status.setVisible(False)
-        ia_layout.addWidget(self.mcp_status)
+        ial.addWidget(self.mcp_status)
+
+        # Image attachment preview
+        self.attach_bar = QWidget()
+        ab = QHBoxLayout(self.attach_bar)
+        ab.setContentsMargins(0, 0, 0, 0)
+        self.attach_label = QLabel()
+        ab.addWidget(self.attach_label)
+        btn_clear_img = QPushButton("✕")
+        btn_clear_img.setFixedSize(20, 20)
+        btn_clear_img.setStyleSheet("color:#71717a;background:transparent;border:none")
+        btn_clear_img.clicked.connect(self._clear_image)
+        ab.addWidget(btn_clear_img)
+        ab.addStretch()
+        self.attach_bar.setVisible(False)
+        ial.addWidget(self.attach_bar)
 
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
+
+        btn_attach = QPushButton("📎")
+        btn_attach.setFixedSize(36, 44)
+        btn_attach.setToolTip("Attach image")
+        btn_attach.clicked.connect(self._browse_image)
+        input_row.addWidget(btn_attach)
+
         self.input = ChatInput()
         self.input.submit.connect(self._send)
+        self.input.image_dropped.connect(self._attach_image)
         input_row.addWidget(self.input)
 
         self.btn_send = QPushButton("Send")
@@ -376,8 +449,10 @@ class ChatWidget(QWidget):
         self.btn_stop.clicked.connect(self._stop)
         input_row.addWidget(self.btn_stop)
 
-        ia_layout.addLayout(input_row)
+        ial.addLayout(input_row)
         layout.addWidget(input_area)
+
+    # ── Conversation management ───────────────────────────────────────────────
 
     def set_conversation(self, conv: dict):
         self._conv = conv
@@ -404,7 +479,6 @@ class ChatWidget(QWidget):
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, bubble)
 
     def _scroll_to_bottom(self):
-        from PySide6.QtCore import QTimer
         QTimer.singleShot(50, lambda: self.scroll.verticalScrollBar().setValue(
             self.scroll.verticalScrollBar().maximum()
         ))
@@ -417,8 +491,7 @@ class ChatWidget(QWidget):
             self.branch_label.setVisible(False)
             return
         current = conv.get("current_branch", "main")
-        branches = conv.get("branches", {})
-        name = branches.get(current, {}).get("name", current)
+        name = conv.get("branches", {}).get(current, {}).get("name", current)
         if name != "main":
             self.branch_label.setText(f"⎇ {name}")
             self.branch_label.setVisible(True)
@@ -433,21 +506,68 @@ class ChatWidget(QWidget):
         pct = int(info["ratio"] * 100)
         self.ctx_label.setText(f"{pct}% ctx")
         color = "#ef4444" if pct > 85 else "#f59e0b" if pct > 70 else "#52525b"
-        self.ctx_label.setStyleSheet(f"font-size: 11px; color: {color};")
+        self.ctx_label.setStyleSheet(f"font-size:11px;color:{color}")
 
     def update_mcp_status(self, status: dict):
-        connected = [name for name, ok in status.items() if ok]
+        connected = [n for n, ok in status.items() if ok]
         if connected:
             self.mcp_status.setText("MCP: " + ", ".join(connected))
             self.mcp_status.setVisible(True)
         else:
             self.mcp_status.setVisible(False)
 
+    # ── Image attachment ──────────────────────────────────────────────────────
+
+    def _browse_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Attach Image", "",
+                                               "Images (*.png *.jpg *.jpeg *.gif *.webp)")
+        if path:
+            self._attach_image(path)
+
+    def _attach_image(self, path: str):
+        self._pending_image = path
+        self.attach_label.setText(f"📎 {Path(path).name}")
+        self.attach_bar.setVisible(True)
+
+    def _clear_image(self):
+        self._pending_image = None
+        self.attach_bar.setVisible(False)
+
+    def _image_to_b64(self, path: str) -> tuple[str, str]:
+        ext = Path(path).suffix.lower().lstrip(".")
+        mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+                "gif": "image/gif", "webp": "image/webp"}.get(ext, "image/png")
+        with open(path, "rb") as f:
+            return mime, base64.b64encode(f.read()).decode()
+
+    # ── System prompt ─────────────────────────────────────────────────────────
+
+    def _edit_system_prompt(self):
+        if not self._conv:
+            return
+        messages = self._cm.get_branch_messages(self._conv)
+        current = ""
+        if messages and messages[0].get("role") == "system":
+            current = messages[0]["content"]
+        dlg = SystemPromptDialog(current, self)
+        if dlg.exec() == QDialog.Accepted:
+            new_sys = dlg.value()
+            if messages and messages[0].get("role") == "system":
+                if new_sys:
+                    messages[0]["content"] = new_sys
+                else:
+                    messages = messages[1:]
+            elif new_sys:
+                messages = [{"role": "system", "content": new_sys}] + messages
+            self._cm.set_branch_messages(self._conv, messages)
+
+    # ── Sending ───────────────────────────────────────────────────────────────
+
     def _send(self):
         if not self._conv:
             return
         text = self.input.toPlainText().strip()
-        if not text:
+        if not text and not self._pending_image:
             return
         if not self._mm.is_loaded():
             self._show_system_message("No model loaded. Load a model in Settings.")
@@ -456,12 +576,29 @@ class ChatWidget(QWidget):
         self.input.clear()
 
         messages = self._cm.get_branch_messages(self._conv)
-        messages = messages + [{"role": "user", "content": text}]
+
+        # Build user message (possibly multimodal)
+        if self._pending_image:
+            mime, b64 = self._image_to_b64(self._pending_image)
+            user_content = [
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                {"type": "text", "text": text or "What's in this image?"},
+            ]
+            user_msg = {"role": "user", "content": user_content}
+            display_text = text or "What's in this image?"
+        else:
+            user_msg = {"role": "user", "content": text}
+            display_text = text
+
+        messages = messages + [user_msg]
 
         user_bubble = MessageBubble("user")
-        user_bubble.set_full_text(text)
+        user_bubble.set_full_text(display_text)
+        if self._pending_image:
+            user_bubble.set_image(self._pending_image)
         self._insert_bubble(user_bubble)
         self._scroll_to_bottom()
+        self._clear_image()
 
         if self._cm.should_compress(self._mm):
             messages = self._cm.compress(messages, self._mm, self._sm.all())
@@ -492,7 +629,7 @@ class ChatWidget(QWidget):
         self._worker = InferenceWorker(self._mm, final_messages, gen)
         self._worker.token_received.connect(self._on_token)
         self._worker.think_token_received.connect(self._on_think_token)
-        self._worker.finished.connect(lambda full: self._on_finished(full, text, messages))
+        self._worker.finished.connect(lambda full: self._on_finished(full, user_msg, messages))
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
@@ -505,21 +642,32 @@ class ChatWidget(QWidget):
         if self._current_bubble:
             self._current_bubble.append_think(tok)
 
-    def _on_finished(self, full_text: str, user_text: str, prev_messages: list):
+    def _on_finished(self, full_text: str, user_msg: dict, prev_messages: list):
         self._set_generating(False)
         if not self._conv:
             return
 
         new_messages = list(prev_messages)
-        if not new_messages or new_messages[-1].get("content") != user_text:
-            new_messages.append({"role": "user", "content": user_text})
+        if not new_messages or new_messages[-1] != user_msg:
+            new_messages.append(user_msg)
         new_messages.append({"role": "assistant", "content": full_text})
-
         self._cm.set_branch_messages(self._conv, new_messages)
 
         conv_id = self._conv["id"]
         branch = self._conv.get("current_branch", "main")
         self._cm.save_kv(self._mm, conv_id, branch)
+
+        # Auto-title on first assistant reply
+        is_first = sum(1 for m in new_messages if m.get("role") == "user") == 1
+        if is_first and self._conv.get("title", "New Chat") == "New Chat":
+            first_user = next(
+                (m["content"] if isinstance(m["content"], str) else m["content"][1].get("text", "")
+                 for m in new_messages if m.get("role") == "user"), "")
+            title = first_user[:50].strip().split("\n")[0]
+            if title:
+                self._conv["title"] = title
+                self._update_title(title)
+                self.title_changed.emit(title)
 
         self._update_ctx()
         self._scroll_to_bottom()
@@ -539,25 +687,28 @@ class ChatWidget(QWidget):
 
     def _show_system_message(self, text: str):
         lbl = QLabel(text)
-        lbl.setStyleSheet("color: #71717a; font-size: 12px; padding: 4px 24px;")
+        lbl.setStyleSheet("color:#71717a;font-size:12px;padding:4px 24px")
         lbl.setWordWrap(True)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, lbl)
         self._scroll_to_bottom()
 
+    # ── Export ────────────────────────────────────────────────────────────────
+
     def _export_conversation(self):
         if not self._conv:
             return
-        from PySide6.QtWidgets import QFileDialog
         messages = self._cm.get_branch_messages(self._conv)
         title = self._conv.get("title", "conversation")
-        safe_title = re.sub(r"[^\w\-_]", "_", title)[:50]
-        path, _ = QFileDialog.getSaveFileName(self, "Export Conversation", f"{safe_title}.md", "Markdown (*.md)")
+        safe = re.sub(r"[^\w\-_]", "_", title)[:50]
+        path, _ = QFileDialog.getSaveFileName(self, "Export Conversation", f"{safe}.md", "Markdown (*.md)")
         if not path:
             return
         lines = [f"# {title}\n"]
         for m in messages:
             role = m.get("role", "")
             content = m.get("content", "")
+            if isinstance(content, list):
+                content = " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
             if role == "system":
                 lines.append(f"> **System:** {content}\n")
             elif role == "user":
@@ -569,6 +720,4 @@ class ChatWidget(QWidget):
 
     def save_kv_before_switch(self):
         if self._conv and self._mm.is_loaded():
-            conv_id = self._conv["id"]
-            branch = self._conv.get("current_branch", "main")
-            self._cm.save_kv(self._mm, conv_id, branch)
+            self._cm.save_kv(self._mm, self._conv["id"], self._conv.get("current_branch", "main"))

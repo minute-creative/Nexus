@@ -130,6 +130,10 @@ class Sidebar(QWidget):
     def set_model_label(self, text: str):
         self.model_label.setText(text)
 
+    def focus_search(self):
+        self.search_input.setFocus()
+        self.search_input.selectAll()
+
     def load_conversations(self, convs: list):
         self._conversations = convs
         self._render_conversations(convs)

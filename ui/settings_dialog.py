@@ -3,12 +3,12 @@ from PySide6.QtWidgets import (
     QTabWidget, QWidget, QFileDialog, QSpinBox, QDoubleSpinBox,
     QCheckBox, QComboBox, QLineEdit, QListWidget, QListWidgetItem,
     QGroupBox, QFormLayout, QDialogButtonBox, QColorDialog, QTextBrowser,
-    QMessageBox, QSizePolicy,
+    QMessageBox, QSizePolicy, QSlider, QTextEdit,
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 
-from config.settings_manager import ACCENT_PRESETS, MCP_PRESETS
+from config.settings_manager import MCP_PRESETS
 from ui.theme import ACCENT_PRESETS as THEME_PRESETS
 
 
@@ -493,8 +493,41 @@ class SettingsDialog(QDialog):
         gl.addLayout(custom_row)
 
         layout.addWidget(grp)
+
+        # Font size
+        font_grp = QGroupBox("Interface Font Size")
+        fgl = QFormLayout(font_grp)
+        font_row = QHBoxLayout()
+        self.font_slider = QSlider(Qt.Horizontal)
+        self.font_slider.setRange(10, 20)
+        self.font_slider.setValue(self._sm.get("appearance.font_size", 14))
+        self.font_size_lbl = QLabel(f"{self.font_slider.value()}px")
+        self.font_slider.valueChanged.connect(lambda v: self.font_size_lbl.setText(f"{v}px"))
+        self.font_slider.valueChanged.connect(lambda v: self._sm.set("appearance.font_size", v))
+        font_row.addWidget(self.font_slider)
+        font_row.addWidget(self.font_size_lbl)
+        fgl.addRow("Size:", font_row)
+        layout.addWidget(font_grp)
+
+        # Default system prompt
+        sys_grp = QGroupBox("Default System Prompt")
+        sgl = QVBoxLayout(sys_grp)
+        sgl.addWidget(QLabel("Applied to every new conversation (can be overridden per chat):"))
+        self.sys_prompt_edit = QTextEdit()
+        self.sys_prompt_edit.setMaximumHeight(100)
+        self.sys_prompt_edit.setPlainText(self._sm.get("default_system_prompt", ""))
+        self.sys_prompt_edit.setPlaceholderText("e.g. You are a helpful assistant…")
+        sgl.addWidget(self.sys_prompt_edit)
+        btn_save_sys = QPushButton("Save Default Prompt")
+        btn_save_sys.clicked.connect(self._save_default_sys)
+        sgl.addWidget(btn_save_sys)
+        layout.addWidget(sys_grp)
+
         layout.addStretch()
         self.tabs.addTab(w, "Appearance")
+
+    def _save_default_sys(self):
+        self._sm.set("default_system_prompt", self.sys_prompt_edit.toPlainText().strip())
 
     def _set_accent(self, color: str):
         self._sm.set("appearance.accent", color)

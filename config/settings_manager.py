@@ -30,6 +30,10 @@ DEFAULT_SETTINGS = {
     "mcp_servers": [],
     "thinking_mode": "medium",
     "auto_configured": False,
+    "prompt_templates": [],
+    "workspaces": [],
+    "default_system_prompt": "",
+    "current_workspace": None,
 }
 
 MCP_PRESETS = {
@@ -178,3 +182,44 @@ class SettingsManager:
         kv_dir = self.base_dir / "kvcache"
         for p in kv_dir.glob(f"{conv_id}_*.bin"):
             p.unlink()
+
+    # Workspace management
+
+    def get_workspaces(self):
+        return self._settings.get("workspaces", [])
+
+    def save_workspace(self, ws: dict):
+        workspaces = self.get_workspaces()
+        for i, w in enumerate(workspaces):
+            if w["id"] == ws["id"]:
+                workspaces[i] = ws
+                self.set("workspaces", workspaces)
+                return
+        workspaces.append(ws)
+        self.set("workspaces", workspaces)
+
+    def delete_workspace(self, ws_id: str):
+        workspaces = [w for w in self.get_workspaces() if w["id"] != ws_id]
+        self.set("workspaces", workspaces)
+        if self.get("current_workspace") == ws_id:
+            self.set("current_workspace", None)
+
+    def new_workspace(self, name: str) -> dict:
+        ws = {"id": str(uuid.uuid4()), "name": name, "conversation_ids": []}
+        self.save_workspace(ws)
+        return ws
+
+    def add_conversation_to_workspace(self, ws_id: str, conv_id: str):
+        for ws in self.get_workspaces():
+            if ws["id"] == ws_id:
+                if conv_id not in ws["conversation_ids"]:
+                    ws["conversation_ids"].append(conv_id)
+                self.save_workspace(ws)
+                return
+
+    def remove_conversation_from_workspace(self, ws_id: str, conv_id: str):
+        for ws in self.get_workspaces():
+            if ws["id"] == ws_id:
+                ws["conversation_ids"] = [c for c in ws["conversation_ids"] if c != conv_id]
+                self.save_workspace(ws)
+                return
