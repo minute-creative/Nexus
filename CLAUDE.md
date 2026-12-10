@@ -4,6 +4,11 @@
 Windows-native AI chat app. Runs GGUF models locally via llama-cpp-python + PySide6 UI.
 Target: average Windows users with Intel/AMD/NVIDIA hardware, 8-32GB RAM.
 
+## Vision
+Nexus isn't a chat app — it's the AI layer for your entire Windows experience.
+See **ROADMAP.md** for the full phased plan. Currently building toward **Phase 1 (v1.0)**.
+Next priority: zero-friction onboarding (first-run wizard → model recommendation → one-click download).
+
 ## Architecture
 ```
 main.py                    # Entry point
