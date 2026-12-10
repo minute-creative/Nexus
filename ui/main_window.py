@@ -387,6 +387,8 @@ class MainWindow(QMainWindow):
                     self._sm.set("model.n_threads_batch", result.n_threads_batch)
                 if self._sm.get("model.auto_gpu_layers", True):
                     self._sm.set("model.n_gpu_layers", result.n_gpu_layers)
+                    self._sm.set("model.type_k", result.type_k)
+                    self._sm.set("model.type_v", result.type_v)
                 self._sm.set("model.n_ctx", result.n_ctx)
                 self._sm.set("model.n_batch", result.n_batch)
                 self._sm.set("model.flash_attn", result.flash_attn)
@@ -403,7 +405,9 @@ class MainWindow(QMainWindow):
                           n_batch=self._sm.get("model.n_batch", 512),
                           n_threads_batch=self._sm.get("model.n_threads_batch", 0),
                           use_mmap=True, use_mlock=False,
-                          flash_attn=self._sm.get("model.flash_attn", False))
+                          flash_attn=self._sm.get("model.flash_attn", False),
+                          type_k=self._sm.get("model.type_k", 1),
+                          type_v=self._sm.get("model.type_v", 1))
             self._sm.set("model.path", path)
             self._update_status()
         except MemoryError as e:

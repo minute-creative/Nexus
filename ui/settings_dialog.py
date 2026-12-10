@@ -603,6 +603,22 @@ class SettingsDialog(QDialog):
         self.gpu_layers_spin.setEnabled(not self.auto_gpu_check.isChecked())
         gl.addRow(self.auto_gpu_check)
 
+        self.kv_precision_combo = QComboBox()
+        self.kv_precision_combo.addItem("F16 — full precision (default)", 1)
+        self.kv_precision_combo.addItem("Q8_0 — ~50% less VRAM, negligible quality loss", 8)
+        self.kv_precision_combo.addItem("Q4_0 — ~75% less VRAM, slight quality loss", 2)
+        saved_type_k = self._sm.get("model.type_k", 1)
+        for i in range(self.kv_precision_combo.count()):
+            if self.kv_precision_combo.itemData(i) == saved_type_k:
+                self.kv_precision_combo.setCurrentIndex(i)
+                break
+        self.kv_precision_combo.setToolTip(
+            "KV cache precision. Q8 is recommended when VRAM is limited — it frees ~50% "
+            "of KV cache VRAM, letting more model layers run on GPU with no measurable "
+            "quality difference on most tasks."
+        )
+        gl.addRow("KV Cache Precision:", self.kv_precision_combo)
+
         layout.addWidget(gpu_grp)
 
         # ── CPU settings ──────────────────────────────────────────────────
@@ -671,6 +687,9 @@ class SettingsDialog(QDialog):
         self._sm.set("model.n_threads", self.sys_threads_spin.value())
         self._sm.set("model.auto_gpu_layers", self.auto_gpu_check.isChecked())
         self._sm.set("model.auto_threads", self.auto_threads_check.isChecked())
+        kv_type = self.kv_precision_combo.currentData()
+        self._sm.set("model.type_k", kv_type)
+        self._sm.set("model.type_v", kv_type)
         # Sync to Model tab spinners
         self.gpu_spin.setValue(self.gpu_layers_spin.value())
         self.threads_spin.setValue(self.sys_threads_spin.value())
@@ -726,23 +745,33 @@ class SettingsDialog(QDialog):
             backend_map = {"cpu": 0, "vulkan": 1, "cuda": 2}
             self.backend_combo.setCurrentIndex(backend_map.get(result.backend, 0))
 
+            # Apply KV precision to combo
+            for i in range(self.kv_precision_combo.count()):
+                if self.kv_precision_combo.itemData(i) == result.type_k:
+                    self.kv_precision_combo.setCurrentIndex(i)
+                    break
+
             # Save
             self._sm.set("model.n_ctx", result.n_ctx)
             self._sm.set("model.n_threads", result.n_threads)
             self._sm.set("model.n_batch", result.n_batch)
             self._sm.set("model.n_gpu_layers", result.n_gpu_layers)
+            self._sm.set("model.type_k", result.type_k)
+            self._sm.set("model.type_v", result.type_v)
+            self._sm.set("model.flash_attn", result.flash_attn)
             self._sm.set("model.backend", result.backend)
             self._sm.set("model.auto_gpu_layers", True)
             self._sm.set("model.auto_threads", True)
             self._sm.set("auto_configured", True)
 
+            kv_labels = {1: "F16", 8: "Q8_0 (−50% VRAM)", 2: "Q4_0 (−75% VRAM)"}
             explanation = "\n".join(result.explanation) if result.explanation else ""
             self.auto_status.setText(
                 f"✓ Auto-configured:\n"
                 f"  Backend: {result.backend.upper()}"
                 f"{' (' + result.gpu_name + ')' if result.gpu_name else ''}\n"
-                f"  GPU layers: {result.n_gpu_layers} · Threads: {result.n_threads}\n"
-                f"  Batch: {result.n_batch} · Context: {result.n_ctx}\n"
+                f"  GPU layers: {result.n_gpu_layers} · KV: {kv_labels.get(result.type_k, 'F16')}\n"
+                f"  Threads: {result.n_threads} · Batch: {result.n_batch} · Ctx: {result.n_ctx}\n"
                 f"{explanation}"
             )
             self.auto_status.setStyleSheet("color: #22c55e; font-size: 12px;")

@@ -149,7 +149,17 @@ class ModelManager:
              n_gpu_layers: int = 0, n_batch: int = 512,
              n_threads_batch: int = 0,
              use_mmap: bool = True, use_mlock: bool = False,
-             flash_attn: bool = False):
+             flash_attn: bool = False,
+             type_k: int = 1, type_v: int = 1,
+             main_gpu: int = 0, tensor_split=None):
+        """Load a GGUF model.
+
+        type_k / type_v control KV cache quantization:
+          1  = F16  (default, full precision)
+          8  = Q8_0 (~50% less VRAM, negligible quality loss)
+          2  = Q4_0 (~75% less VRAM, slight quality loss on long context)
+        Flash attention + Q8 KV is the recommended combo for GPU offload.
+        """
         self.unload()
         from llama_cpp import Llama
         from backend.memory_guard import model_size_mb, check_before_load
@@ -162,7 +172,8 @@ class ModelManager:
                 )
         if n_threads_batch <= 0:
             n_threads_batch = n_threads
-        self._model = Llama(
+
+        kwargs = dict(
             model_path=path,
             n_ctx=n_ctx,
             n_batch=n_batch,
@@ -174,6 +185,15 @@ class ModelManager:
             flash_attn=flash_attn,
             verbose=False,
         )
+        # KV cache quantization — only meaningful when offloading to GPU
+        if n_gpu_layers > 0:
+            kwargs["type_k"] = type_k
+            kwargs["type_v"] = type_v
+            if main_gpu > 0:
+                kwargs["main_gpu"] = main_gpu
+            if tensor_split:
+                kwargs["tensor_split"] = tensor_split
+        self._model = Llama(**kwargs)
         self._model_path = path
         self._n_ctx = n_ctx
 

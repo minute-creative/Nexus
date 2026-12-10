@@ -14,6 +14,9 @@ class TuneResult:
     use_mmap: bool = True
     use_mlock: bool = False
     flash_attn: bool = False
+    # KV cache precision: 1=F16 (full), 8=Q8_0 (~50% VRAM), 2=Q4_0 (~75% VRAM)
+    type_k: int = 1
+    type_v: int = 1
     backend: str = "cpu"
     gpu_name: str = ""
     explanation: list = None
@@ -167,43 +170,100 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # Calculate per-layer VRAM from actual file size
     layer_mb = _estimate_layer_vram_mb(file_size_mb, block_count, embedding_dim)
 
-    # Reserve VRAM for KV cache + activations + overhead
-    # KV cache on GPU ≈ same formula but scaled by layers on GPU
-    kv_reserve_mb = min(500, gpu_vram * 0.15)  # 15% or 500MB max
-    overhead_mb = 200  # driver + allocator overhead
-    usable_vram = gpu_vram - kv_reserve_mb - overhead_mb
+    # Driver + allocator overhead (constant regardless of model)
+    overhead_mb = 150
 
-    if usable_vram <= 0 or layer_mb <= 0:
+    # KV cache VRAM: at F16 precision = 2 * layers * d_model * n_ctx * 2 bytes
+    # At Q8: half that. We reserve for the target context length.
+    kv_f16_mb = (2 * block_count * embedding_dim * result.n_ctx * 2) / (1024 * 1024)
+    kv_q8_mb  = kv_f16_mb * 0.50
+    kv_q4_mb  = kv_f16_mb * 0.25
+
+    usable_f16 = gpu_vram - overhead_mb - kv_f16_mb
+    usable_q8  = gpu_vram - overhead_mb - kv_q8_mb
+    usable_q4  = gpu_vram - overhead_mb - kv_q4_mb
+
+    if layer_mb <= 0:
         result.n_gpu_layers = 0
         result.explanation.append("Not enough VRAM for GPU offloading")
         result.backend = "cpu"
         return result
 
-    max_layers = int(usable_vram / layer_mb)
-    result.n_gpu_layers = min(max_layers, block_count)
+    layers_f16 = int(max(0, usable_f16) / layer_mb) if usable_f16 > 0 else 0
+    layers_q8  = int(max(0, usable_q8)  / layer_mb) if usable_q8  > 0 else 0
+    layers_q4  = int(max(0, usable_q4)  / layer_mb) if usable_q4  > 0 else 0
 
-    if result.n_gpu_layers >= block_count:
+    # Choose the precision that maximises layers on GPU
+    # Prefer Q8 (negligible quality loss) over Q4 unless Q8 still can't fit model
+    if layers_f16 >= block_count:
+        # Plenty of VRAM — full offload at F16
+        result.n_gpu_layers = block_count
+        result.type_k = 1
+        result.type_v = 1
         result.explanation.append(
-            f"Full GPU offload: all {block_count} layers "
-            f"({layer_mb:.1f} MB/layer, {usable_vram:.0f} MB usable)"
+            f"Full GPU offload @ F16 KV: all {block_count} layers "
+            f"({layer_mb:.1f} MB/layer, {gpu_vram} MB VRAM)"
         )
-    elif result.n_gpu_layers > 0:
+    elif layers_q8 >= block_count:
+        # Q8 KV frees enough to fully offload
+        result.n_gpu_layers = block_count
+        result.type_k = 8
+        result.type_v = 8
+        result.explanation.append(
+            f"Full GPU offload @ Q8 KV cache: all {block_count} layers "
+            f"(KV saved {kv_f16_mb - kv_q8_mb:.0f} MB vs F16, {gpu_vram} MB VRAM)"
+        )
+    elif layers_q4 >= block_count:
+        # Q4 KV needed for full offload
+        result.n_gpu_layers = block_count
+        result.type_k = 2
+        result.type_v = 2
+        result.explanation.append(
+            f"Full GPU offload @ Q4 KV cache: all {block_count} layers "
+            f"(KV saved {kv_f16_mb - kv_q4_mb:.0f} MB vs F16, {gpu_vram} MB VRAM)"
+        )
+    elif layers_q8 > layers_f16:
+        # Partial offload — use Q8 to fit more layers
+        result.n_gpu_layers = min(layers_q8, block_count)
+        result.type_k = 8
+        result.type_v = 8
         pct = int(result.n_gpu_layers * 100 / block_count)
         result.explanation.append(
-            f"Partial GPU offload: {result.n_gpu_layers}/{block_count} layers ({pct}%) "
-            f"({layer_mb:.1f} MB/layer, {usable_vram:.0f} MB usable)"
+            f"Partial GPU offload @ Q8 KV: {result.n_gpu_layers}/{block_count} layers ({pct}%) "
+            f"— {layers_q8 - layers_f16} extra layers vs F16 KV"
+        )
+    elif layers_f16 > 0:
+        result.n_gpu_layers = min(layers_f16, block_count)
+        result.type_k = 1
+        result.type_v = 1
+        pct = int(result.n_gpu_layers * 100 / block_count)
+        result.explanation.append(
+            f"Partial GPU offload @ F16 KV: {result.n_gpu_layers}/{block_count} layers ({pct}%)"
         )
     else:
-        result.explanation.append("Model too large for GPU, using CPU-only")
+        result.n_gpu_layers = 0
+        result.explanation.append(
+            f"Model too large for GPU even with Q8 KV — CPU-only "
+            f"(need {file_size_mb + overhead_mb + kv_q8_mb:.0f} MB, have {gpu_vram} MB)"
+        )
         result.backend = "cpu"
+
+    # Always use flash attention when offloading to GPU — saves ~20% VRAM on activations
+    if result.n_gpu_layers > 0:
+        result.flash_attn = True
 
     return result
 
 
+_KV_NAMES = {1: "F16 (full precision)", 8: "Q8_0 (−50% VRAM)", 2: "Q4_0 (−75% VRAM)"}
+
+
 def format_tune_result(r: TuneResult) -> str:
+    kv_label = _KV_NAMES.get(r.type_k, f"type {r.type_k}")
     lines = [
         f"Backend: {r.backend.upper()}" + (f" ({r.gpu_name})" if r.gpu_name else ""),
         f"GPU layers: {r.n_gpu_layers}",
+        f"KV cache: {kv_label}",
         f"Flash attention: {r.flash_attn}",
         f"Threads: {r.n_threads} gen / {r.n_threads_batch} batch",
         f"Batch size: {r.n_batch}",

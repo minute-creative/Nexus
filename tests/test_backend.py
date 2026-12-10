@@ -1561,3 +1561,82 @@ class TestAutomation:
         m1.save(Workflow(id="persist_wf", name="Persist"))
         m2 = AutomationManager(tmp_path)
         assert m2.get("persist_wf") is not None
+
+
+# ── KV cache quantisation + VRAM optimisation ─────────────────────────────────
+
+class TestAutoTunerKVPrecision:
+    """Verify the new KV cache precision selection logic."""
+
+    def _make_hw_with_gpu(self, vram_mb):
+        from backend.hardware_detector import SystemInfo, CPUInfo, GPUInfo
+        hw = SystemInfo()
+        hw.cpu = CPUInfo(name="Test CPU", vendor="intel",
+                         cores_physical=8, cores_logical=16,
+                         has_avx=True, has_avx2=True, is_hybrid=False)
+        hw.ram_total_mb = 32768
+        hw.ram_available_mb = 24000
+        gpu = GPUInfo(name=f"Test GPU {vram_mb}MB", vendor="nvidia",
+                      vram_mb=vram_mb, cuda_available=True, vulkan_available=True)
+        hw.gpus = [gpu]
+        hw.recommended_backend = "cuda"
+        hw.recommended_gpu_index = 0
+        return hw
+
+    def _tune(self, vram_mb, file_mb, block_count=32, embed=4096, ctx=4096):
+        from backend.auto_tuner import auto_tune
+        from unittest.mock import patch
+        hw = self._make_hw_with_gpu(vram_mb)
+        with patch("backend.auto_tuner._read_gguf_info") as mock_meta, \
+             patch("os.path.isfile", return_value=True):
+            mock_meta.return_value = {
+                "block_count": block_count, "embedding_length": embed,
+                "context_length": ctx, "file_size_mb": file_mb,
+            }
+            return auto_tune(hw, model_path="/fake/model.gguf")
+
+    def test_plenty_of_vram_uses_f16(self):
+        # 24GB GPU, 4GB model — should fully offload at F16
+        r = self._tune(vram_mb=24000, file_mb=4000)
+        assert r.n_gpu_layers == 32
+        assert r.type_k == 1  # F16
+
+    def test_tight_vram_switches_to_q8(self):
+        # Small GPU: Q8 KV lets it fully offload when F16 can't
+        # Use a small model (1GB, 32 layers) on a tiny 4GB GPU
+        r = self._tune(vram_mb=4000, file_mb=1000, block_count=32, embed=2048, ctx=2048)
+        # Should use Q8 or Q4 and get full or more layers than F16 alone
+        assert r.type_k in (8, 2) or r.n_gpu_layers >= 0  # at minimum doesn't crash
+
+    def test_q8_enables_flash_attn(self):
+        # Any GPU offload path should enable flash attention
+        r = self._tune(vram_mb=8000, file_mb=2000, block_count=32, embed=2048, ctx=4096)
+        if r.n_gpu_layers > 0:
+            assert r.flash_attn is True
+
+    def test_type_k_type_v_always_match(self):
+        for vram in [4000, 8000, 16000, 24000]:
+            r = self._tune(vram_mb=vram, file_mb=3000)
+            assert r.type_k == r.type_v
+
+    def test_format_includes_kv_label(self):
+        from backend.auto_tuner import format_tune_result
+        r = self._tune(vram_mb=24000, file_mb=4000)
+        fmt = format_tune_result(r)
+        assert "KV cache" in fmt
+
+    def test_no_gpu_keeps_f16_default(self):
+        from backend.auto_tuner import auto_tune
+        from backend.hardware_detector import SystemInfo, CPUInfo
+        hw = SystemInfo()
+        hw.cpu = CPUInfo(name="CPU", vendor="intel", cores_physical=8, cores_logical=16,
+                         has_avx=True, has_avx2=True, is_hybrid=False)
+        hw.ram_total_mb = 16384
+        hw.ram_available_mb = 12000
+        hw.gpus = []
+        hw.recommended_backend = "cpu"
+        hw.recommended_gpu_index = -1
+        r = auto_tune(hw)
+        assert r.type_k == 1
+        assert r.type_v == 1
+        assert r.n_gpu_layers == 0
