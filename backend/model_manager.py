@@ -24,6 +24,13 @@ THINKING_MODES = {
         "max_think_tokens": 8192,
         "label": "High",
     },
+    "max": {
+        "temperature": 0.9,
+        "top_p": 0.98,
+        "think_tokens": True,
+        "max_think_tokens": 16384,
+        "label": "Max",
+    },
 }
 
 

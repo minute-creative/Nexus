@@ -6,10 +6,10 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QScrollArea, QPlainTextEdit, QTextBrowser, QSizePolicy,
     QFileDialog, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
-    QApplication, QProgressBar,
+    QApplication, QProgressBar, QFrame, QGraphicsDropShadowEffect,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QTimer
-from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent
+from PySide6.QtCore import Qt, Signal, QSize, QTimer, QPoint
+from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent, QColor
 
 from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
 from backend.context_manager import ContextManager
@@ -95,42 +95,204 @@ def _md_to_html(text: str) -> str:
     return f'<p style="margin:0;line-height:1.6">{text}</p>'
 
 
-# ── Thinking bar ─────────────────────────────────────────────────────────────
+# ── Effort / model popover ───────────────────────────────────────────────────
 
-class ThinkingBar(QWidget):
+_EFFORT_LEVELS = [
+    ("low", "Low", "Faster responses, less thorough"),
+    ("medium", "Medium", "Balanced speed and quality"),
+    ("high", "High", "More thorough responses (Recommended)"),
+    ("max", "Max", "Maximum reasoning depth"),
+]
+
+
+class _PopoverMenu(QFrame):
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setStyleSheet(
+            "QFrame{background:#18181b;border:1px solid #27272a;border-radius:12px}"
+        )
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(0, 0, 0, 120))
+        self.setGraphicsEffect(shadow)
+
+    def focusOutEvent(self, event):
+        self.close()
+        self.closed.emit()
+        super().focusOutEvent(event)
+
+
+class _PickerOption(QPushButton):
+    def __init__(self, label: str, desc: str = "", checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(40)
+        self.setCursor(Qt.PointingHandCursor)
+        self._label = label
+        self._desc = desc
+        self._checked = checked
+        self._update_text()
+        self.setStyleSheet("""
+            QPushButton {
+                text-align: left; padding: 6px 14px; border: none;
+                background: transparent; font-size: 13px; color: #e4e4e7;
+            }
+            QPushButton:hover { background: #27272a; }
+        """)
+
+    def _update_text(self):
+        check = "  ✓" if self._checked else ""
+        if self._desc:
+            self.setText(f"{self._label}")
+            self.setToolTip(self._desc)
+        else:
+            self.setText(f"{self._label}{check}")
+
+    def set_checked(self, checked: bool):
+        self._checked = checked
+        self._update_text()
+
+
+class ModelEffortPopover(_PopoverMenu):
+    model_selected = Signal(str)
+    effort_selected = Signal(str)
+
+    def __init__(self, models: list, current_model: str, current_effort: str, parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(300)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 12, 8, 12)
+        layout.setSpacing(2)
+
+        if models:
+            lbl = QLabel("Model")
+            lbl.setStyleSheet("font-size:11px;color:#71717a;padding:4px 14px 2px;font-weight:600")
+            layout.addWidget(lbl)
+
+            for m in models:
+                btn = _PickerOption(m, checked=(m == current_model))
+                btn.clicked.connect(lambda _, name=m: self._pick_model(name))
+                layout.addWidget(btn)
+
+            sep = QFrame()
+            sep.setFrameShape(QFrame.HLine)
+            sep.setStyleSheet("background:#27272a;max-height:1px;margin:6px 10px")
+            layout.addWidget(sep)
+
+        lbl_e = QLabel("Effort")
+        lbl_e.setStyleSheet("font-size:11px;color:#71717a;padding:4px 14px 2px;font-weight:600")
+        layout.addWidget(lbl_e)
+
+        desc = QLabel("Higher effort means more thorough responses,\nbut takes longer.")
+        desc.setStyleSheet("font-size:11px;color:#52525b;padding:0 14px 4px")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+
+        self._effort_btns = {}
+        for key, label, tip in _EFFORT_LEVELS:
+            suffix = "  (Recommended)" if key == "high" else ""
+            btn = _PickerOption(f"{label}{suffix}", tip, checked=(key == current_effort))
+            btn.clicked.connect(lambda _, k=key: self._pick_effort(k))
+            self._effort_btns[key] = btn
+            layout.addWidget(btn)
+
+    def _pick_model(self, name: str):
+        self.model_selected.emit(name)
+        self.close()
+
+    def _pick_effort(self, key: str):
+        for k, btn in self._effort_btns.items():
+            btn.set_checked(k == key)
+        self.effort_selected.emit(key)
+        self.close()
+
+
+class ModelEffortPicker(QWidget):
+    effort_changed = Signal(str)
+    model_switch_requested = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._current_effort = "high"
+        self._current_model = ""
+        self._models = []
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self._btn = QPushButton()
+        self._btn.setCursor(Qt.PointingHandCursor)
+        self._btn.setFixedHeight(32)
+        self._btn.setStyleSheet("""
+            QPushButton {
+                font-size: 12px; color: #a1a1aa; background: #111113;
+                border: 1px solid #27272a; border-radius: 8px;
+                padding: 4px 12px; text-align: left;
+            }
+            QPushButton:hover { background: #1a1a1f; border-color: #3f3f46; color: #f4f4f5; }
+        """)
+        self._btn.clicked.connect(self._show_popover)
+        layout.addWidget(self._btn)
+        layout.addStretch()
+        self._update_label()
+
+    def _update_label(self):
+        model = self._current_model or "No model"
+        effort_names = {"low": "Low", "medium": "Medium", "high": "High", "max": "Max"}
+        eff = effort_names.get(self._current_effort, "High")
+        self._btn.setText(f"  {model}  ·  Effort: {eff}  ▾")
+
+    def set_model(self, name: str):
+        self._current_model = name
+        self._update_label()
+
+    def set_models(self, models: list):
+        self._models = models
+
+    def current_effort(self) -> str:
+        return self._current_effort
+
+    def set_effort(self, effort: str):
+        self._current_effort = effort
+        self._update_label()
+
+    def _show_popover(self):
+        pop = ModelEffortPopover(self._models, self._current_model, self._current_effort, self)
+        pop.model_selected.connect(self._on_model_selected)
+        pop.effort_selected.connect(self._on_effort_selected)
+        pos = self._btn.mapToGlobal(QPoint(0, -pop.sizeHint().height() - 4))
+        pop.move(pos)
+        pop.show()
+
+    def _on_model_selected(self, name: str):
+        self._current_model = name
+        self._update_label()
+        self.model_switch_requested.emit(name)
+
+    def _on_effort_selected(self, key: str):
+        self._current_effort = key
+        self._update_label()
+        self.effort_changed.emit(key)
+
+
+# ThinkingBar kept as thin wrapper for backward compatibility
+class ThinkingBar(ModelEffortPicker):
     mode_changed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        lbl = QLabel("Thinking:")
-        lbl.setStyleSheet("font-size: 12px; color: #71717a;")
-        layout.addWidget(lbl)
-        self._buttons = {}
-        for mode, label in [("low", "⚡ Low"), ("medium", "⚡⚡ Mid"), ("high", "⚡⚡⚡ High")]:
-            btn = QPushButton(label)
-            btn.setCheckable(True)
-            btn.setFixedHeight(26)
-            btn.setStyleSheet("QPushButton{font-size:11px;padding:2px 8px;border-radius:4px}"
-                              "QPushButton:checked{background:#2563eb;color:white;border:none}")
-            btn.clicked.connect(lambda _, m=mode: self._select(m))
-            self._buttons[mode] = btn
-            layout.addWidget(btn)
-        layout.addStretch()
-        self._select("medium")
-
-    def _select(self, mode: str):
-        for m, btn in self._buttons.items():
-            btn.setChecked(m == mode)
-        self.mode_changed.emit(mode)
+        self.effort_changed.connect(self.mode_changed.emit)
+        self.set_effort("high")
 
     def current_mode(self) -> str:
-        return next((m for m, btn in self._buttons.items() if btn.isChecked()), "medium")
+        return self.current_effort()
 
     def set_mode(self, mode: str):
-        self._select(mode)
+        self.set_effort(mode)
 
 
 # ── MCP tool approval dialog ─────────────────────────────────────────────────

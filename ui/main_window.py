@@ -145,6 +145,8 @@ class MainWindow(QMainWindow):
 
         self.chat.btn_browser.clicked.connect(self._open_browser)
         self.chat.title_changed.connect(self._on_title_changed)
+        self.chat.thinking_bar.model_switch_requested.connect(self._on_picker_model_switch)
+        self._sync_picker_models()
 
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._close_current_chat)
@@ -157,10 +159,56 @@ class MainWindow(QMainWindow):
             name = self._mm.model_name()
             self.status.showMessage(f"Model: {name}")
             self.sidebar.set_model_label(f"● {name}")
+            self.chat.thinking_bar.set_model(name)
         else:
             self.status.showMessage("No model loaded — press ↓ to download or ⚙ to configure")
             self.sidebar.set_model_label("No model loaded")
+            self.chat.thinking_bar.set_model("")
         self._refresh_model_combo()
+        self._sync_picker_models()
+
+    def _sync_picker_models(self):
+        candidates = []
+        home = Path.home()
+        for root in [home / ".nexus" / "models", home / "Models", Path(".")]:
+            if root.is_dir():
+                candidates.extend(root.glob("*.gguf"))
+        cur = self._sm.get("model.path", "")
+        if cur:
+            p = Path(cur)
+            if p not in candidates:
+                candidates.insert(0, p)
+        self.chat.thinking_bar.set_models([p.stem for p in candidates])
+
+    def _on_picker_model_switch(self, name: str):
+        candidates = []
+        home = Path.home()
+        for root in [home / ".nexus" / "models", home / "Models", Path(".")]:
+            if root.is_dir():
+                candidates.extend(root.glob("*.gguf"))
+        cur = self._sm.get("model.path", "")
+        if cur:
+            p = Path(cur)
+            if p not in candidates:
+                candidates.insert(0, p)
+        match = next((p for p in candidates if p.stem == name), None)
+        if not match:
+            return
+        path = str(match)
+        if path == self._sm.get("model.path", ""):
+            return
+        try:
+            if self._mm.is_loaded():
+                self._mm.unload()
+            self._mm.load(path,
+                          n_ctx=self._sm.get("model.n_ctx", 8192),
+                          n_threads=self._sm.get("model.n_threads", 4),
+                          n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
+                          use_mmap=True, use_mlock=False)
+            self._sm.set("model.path", path)
+            self._update_status()
+        except Exception as e:
+            QMessageBox.warning(self, "Load Failed", str(e))
 
     def _refresh_model_combo(self):
         self._model_combo.blockSignals(True)
