@@ -52,6 +52,7 @@ class MainWindow(QMainWindow):
         self._tray.show_requested.connect(self._show_from_tray)
         self._tray.quit_requested.connect(self._quit_app)
         self._tray.new_chat_requested.connect(self._new_chat)
+        self._tray.toggle_theme_requested.connect(self._toggle_theme)
         self._tray.show()
 
         if not self._sm.get("first_run_complete", False):
@@ -73,7 +74,21 @@ class MainWindow(QMainWindow):
 
     def _apply_theme(self):
         accent = self._sm.get("appearance.accent", "#2563eb")
-        self.setStyleSheet(stylesheet(accent))
+        theme = self._sm.get("appearance.theme", "dark")
+        if theme == "system":
+            from ui.theme import get_system_theme
+            theme = get_system_theme()
+        if theme == "light":
+            from ui.theme import stylesheet_light
+            self.setStyleSheet(stylesheet_light(accent))
+        else:
+            self.setStyleSheet(stylesheet(accent))
+
+    def _toggle_theme(self):
+        current = self._sm.get("appearance.theme", "dark")
+        new_theme = "light" if current == "dark" else "dark"
+        self._sm.set("appearance.theme", new_theme)
+        self._apply_theme()
 
     # ── Menu bar ──────────────────────────────────────────────────────────────
 

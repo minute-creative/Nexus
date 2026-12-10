@@ -9,6 +9,7 @@ class NexusTrayIcon(QSystemTrayIcon):
     show_requested = Signal()
     quit_requested = Signal()
     new_chat_requested = Signal()
+    toggle_theme_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -24,6 +25,8 @@ class NexusTrayIcon(QSystemTrayIcon):
         menu.addSeparator()
         self._status_action = menu.addAction("No model loaded")
         self._status_action.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Toggle Theme", self.toggle_theme_requested.emit)
         menu.addSeparator()
         menu.addAction("Quit Nexus", self.quit_requested.emit)
         self.setContextMenu(menu)

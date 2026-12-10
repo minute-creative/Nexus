@@ -7,6 +7,7 @@ DEFAULT_SETTINGS = {
     "appearance": {
         "accent": "#2563eb",
         "font_size": 14,
+        "theme": "dark",    # "dark" | "light" | "system"
     },
     "model": {
         "path": "",

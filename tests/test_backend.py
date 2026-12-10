@@ -662,3 +662,39 @@ class TestMemoryGuard:
         from backend.memory_guard import is_critical
         result = is_critical()
         assert isinstance(result, bool)
+
+
+# ── Theme ─────────────────────────────────────────────────────────────────────
+
+class TestTheme:
+    def test_dark_stylesheet_returns_string(self):
+        from ui.theme import stylesheet
+        s = stylesheet()
+        assert isinstance(s, str)
+        assert len(s) > 100
+
+    def test_light_stylesheet_returns_string(self):
+        from ui.theme import stylesheet_light
+        s = stylesheet_light()
+        assert isinstance(s, str)
+        assert len(s) > 100
+
+    def test_light_uses_light_background(self):
+        from ui.theme import stylesheet_light
+        s = stylesheet_light()
+        assert "#fafafa" in s or "fafafa" in s.lower()
+
+    def test_dark_uses_dark_background(self):
+        from ui.theme import stylesheet
+        s = stylesheet()
+        assert "0d0d0f" in s.lower()
+
+    def test_accent_applied_to_light(self):
+        from ui.theme import stylesheet_light
+        s = stylesheet_light(accent="#7c3aed")
+        assert "7c3aed" in s.lower()
+
+    def test_get_system_theme_returns_valid(self):
+        from ui.theme import get_system_theme
+        result = get_system_theme()
+        assert result in ("dark", "light")
