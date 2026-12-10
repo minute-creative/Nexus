@@ -41,6 +41,8 @@ from ui.memory_panel import MemoryPanel
 from ui.sync_status_widget import SyncStatusWidget
 from backend.document_indexer import DocumentIndexer
 from backend.rag_engine import RAGEngine
+from backend.agent_runner import AgentRunner
+from backend.automation import AutomationManager
 
 
 class MainWindow(QMainWindow):
@@ -130,6 +132,10 @@ class MainWindow(QMainWindow):
         self._doc_indexer = DocumentIndexer(_store_dir)
         self._rag_engine = RAGEngine(self._doc_indexer)
         self.chat.set_rag_engine(self._rag_engine)
+
+        # Phase 5 — Agent + Automation
+        self._agent_runner = AgentRunner(self._mm, self._sm)
+        self._auto_mgr = AutomationManager()
 
     # ── First-run wizard ──────────────────────────────────────────────────────
 

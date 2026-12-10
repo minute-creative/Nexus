@@ -1435,3 +1435,129 @@ class TestRAGEngine:
         msgs = [{"role": "user", "content": "hi"}]
         result = rag.build_messages("hi", msgs)
         assert result == msgs
+
+
+# ── Phase 5: Tools, Agent, Automation ────────────────────────────────────────
+
+class TestToolExecutor:
+    def test_read_file(self, tmp_path):
+        from backend.tool_executor import execute_tool
+        f = tmp_path / "test.txt"
+        f.write_text("hello tool")
+        result = execute_tool("read_file", {"path": str(f)})
+        assert "hello tool" in result
+
+    def test_read_missing_file(self):
+        from backend.tool_executor import execute_tool
+        result = execute_tool("read_file", {"path": "/nonexistent/path.txt"})
+        assert "not found" in result.lower()
+
+    def test_write_file(self, tmp_path):
+        from backend.tool_executor import execute_tool
+        out = tmp_path / "out.txt"
+        execute_tool("write_file", {"path": str(out), "content": "written"})
+        assert out.read_text() == "written"
+
+    def test_list_directory(self, tmp_path):
+        from backend.tool_executor import execute_tool
+        (tmp_path / "a.txt").write_text("a")
+        (tmp_path / "b.py").write_text("b")
+        result = execute_tool("list_directory", {"path": str(tmp_path)})
+        assert "a.txt" in result
+
+    def test_calculator_basic(self):
+        from backend.tool_executor import execute_tool
+        assert execute_tool("calculator", {"expression": "2 + 3"}) == "5"
+
+    def test_calculator_sqrt(self):
+        from backend.tool_executor import execute_tool
+        result = float(execute_tool("calculator", {"expression": "sqrt(9)"}))
+        assert abs(result - 3.0) < 1e-6
+
+    def test_calculator_bad_expr(self):
+        from backend.tool_executor import execute_tool
+        result = execute_tool("calculator", {"expression": "__import__('os')"})
+        assert "Error" in result or "Unsupported" in result
+
+    def test_search_files(self, tmp_path):
+        from backend.tool_executor import execute_tool
+        (tmp_path / "code.py").write_text("def hello(): pass")
+        result = execute_tool("search_files", {
+            "folder": str(tmp_path), "pattern": "def hello"
+        })
+        assert "code.py" in result
+
+    def test_unknown_tool(self):
+        from backend.tool_executor import execute_tool
+        result = execute_tool("nonexistent_tool", {})
+        assert "Unknown" in result
+
+    def test_get_tool_schemas(self):
+        from backend.tool_executor import get_tool_schemas
+        schemas = get_tool_schemas()
+        names = {t["function"]["name"] for t in schemas}
+        assert "read_file" in names
+        assert "calculator" in names
+        assert "web_search" in names
+
+
+class TestAgentRunner:
+    def test_extract_tool_calls(self):
+        from backend.agent_runner import _extract_tool_calls
+        text = 'some text\n{"tool": "calculator", "args": {"expression": "1+1"}}\nmore'
+        calls = _extract_tool_calls(text)
+        assert len(calls) == 1
+        assert calls[0]["name"] == "calculator"
+        assert calls[0]["arguments"]["expression"] == "1+1"
+
+    def test_extract_no_calls(self):
+        from backend.agent_runner import _extract_tool_calls
+        calls = _extract_tool_calls("Just a normal response with no tools.")
+        assert calls == []
+
+
+class TestAutomation:
+    def test_built_in_workflows_exist(self, tmp_path):
+        from backend.automation import AutomationManager
+        mgr = AutomationManager(tmp_path)
+        ids = {w.id for w in mgr.all_workflows()}
+        assert "summarize_folder" in ids
+        assert "search_and_summarize" in ids
+
+    def test_save_and_retrieve(self, tmp_path):
+        from backend.automation import AutomationManager, Workflow
+        mgr = AutomationManager(tmp_path)
+        wf = Workflow(id="test_wf", name="Test", description="desc")
+        mgr.save(wf)
+        assert mgr.get("test_wf") is not None
+
+    def test_delete_workflow(self, tmp_path):
+        from backend.automation import AutomationManager, Workflow
+        mgr = AutomationManager(tmp_path)
+        wf = Workflow(id="del_wf", name="Del")
+        mgr.save(wf)
+        assert mgr.delete("del_wf")
+        assert mgr.get("del_wf") is None
+
+    def test_execute_tool_step(self, tmp_path):
+        from backend.automation import AutomationManager, Workflow, WorkflowStep
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "file.txt").write_text("hello")
+        mgr = AutomationManager(tmp_path / "nexus")
+        wf = Workflow(
+            id="exec_wf", name="Exec",
+            steps=[WorkflowStep(
+                kind="tool", tool="list_directory",
+                args_template={"path": str(tmp_path / "docs")}
+            )]
+        )
+        mgr.save(wf)
+        outputs = mgr.execute("exec_wf")
+        assert any("file.txt" in o for o in outputs)
+
+    def test_persist_and_reload(self, tmp_path):
+        from backend.automation import AutomationManager, Workflow
+        m1 = AutomationManager(tmp_path)
+        m1.save(Workflow(id="persist_wf", name="Persist"))
+        m2 = AutomationManager(tmp_path)
+        assert m2.get("persist_wf") is not None
