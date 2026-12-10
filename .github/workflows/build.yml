@@ -24,6 +24,9 @@ jobs:
           python-version: '3.11'
           cache: pip
 
+      - name: Install system EGL (required by PySide6 on Linux)
+        run: sudo apt-get install -y libegl1 libegl-mesa0
+
       - name: Install test dependencies
         run: |
           pip install pytest pytest-qt PySide6 pydantic psutil httpx \
@@ -31,6 +34,8 @@ jobs:
                       pillow gitpython requests
 
       - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: pytest tests/ -v --tb=short -x
 
   # ── Windows: build .exe + installer ─────────────────────────
