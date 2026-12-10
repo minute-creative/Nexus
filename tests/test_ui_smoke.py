@@ -465,3 +465,99 @@ class TestScreenCapture:
         from backend.screen_capture import ScreenCapture
         sc = ScreenCapture()
         assert hasattr(sc, "cancelled")
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestMemoryPanel:
+    def _vault(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        return MemoryVault(str(tmp_path / "memory"))
+
+    def test_instantiates(self, tmp_path):
+        from ui.memory_panel import MemoryPanel
+        v = self._vault(tmp_path)
+        p = MemoryPanel(v)
+        assert p is not None
+
+    def test_has_search_field(self, tmp_path):
+        from ui.memory_panel import MemoryPanel
+        from PySide6.QtWidgets import QLineEdit
+        v = self._vault(tmp_path)
+        p = MemoryPanel(v)
+        assert p.findChild(QLineEdit) is not None
+
+    def test_has_tree_widget(self, tmp_path):
+        from ui.memory_panel import MemoryPanel
+        from PySide6.QtWidgets import QTreeWidget
+        v = self._vault(tmp_path)
+        p = MemoryPanel(v)
+        assert p.findChild(QTreeWidget) is not None
+
+    def test_memory_changed_signal(self, tmp_path):
+        from ui.memory_panel import MemoryPanel
+        v = self._vault(tmp_path)
+        p = MemoryPanel(v)
+        assert hasattr(p, "memory_changed")
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestSyncStatusWidget:
+    def test_instantiates(self):
+        from ui.sync_status_widget import SyncStatusWidget
+        w = SyncStatusWidget()
+        assert w is not None
+
+    def test_default_label(self):
+        from ui.sync_status_widget import SyncStatusWidget
+        w = SyncStatusWidget()
+        assert "configured" in w._label.text().lower()
+
+    def test_set_status_synced(self):
+        from ui.sync_status_widget import SyncStatusWidget
+        w = SyncStatusWidget()
+        w.set_status("synced")
+        assert "Synced" in w._label.text()
+
+    def test_set_status_conflict(self):
+        from ui.sync_status_widget import SyncStatusWidget
+        w = SyncStatusWidget()
+        w.set_status("conflict")
+        assert "Conflict" in w._label.text()
+
+    def test_signals_exist(self):
+        from ui.sync_status_widget import SyncStatusWidget
+        w = SyncStatusWidget()
+        assert hasattr(w, "sync_requested")
+        assert hasattr(w, "setup_requested")
+        assert hasattr(w, "conflict_clicked")
+
+
+@pytest.mark.skipif(not HAS_QT, reason="No display")
+class TestSyncSettingsPanel:
+    def _sm(self):
+        sm = MagicMock()
+        sm.get.return_value = ""
+        return sm
+
+    def test_instantiates(self):
+        from ui.sync_settings_panel import SyncSettingsPanel
+        p = SyncSettingsPanel(self._sm())
+        assert p is not None
+
+    def test_method_has_three_options(self):
+        from ui.sync_settings_panel import SyncSettingsPanel
+        p = SyncSettingsPanel(self._sm())
+        assert p._method.count() == 3
+
+    def test_has_export_import_buttons(self):
+        from ui.sync_settings_panel import SyncSettingsPanel
+        p = SyncSettingsPanel(self._sm())
+        assert "Export" in p._export_btn.text()
+        assert "Import" in p._import_btn.text()
+
+    def test_signals_exist(self):
+        from ui.sync_settings_panel import SyncSettingsPanel
+        p = SyncSettingsPanel(self._sm())
+        assert hasattr(p, "sync_enabled")
+        assert hasattr(p, "export_requested")
+        assert hasattr(p, "import_requested")

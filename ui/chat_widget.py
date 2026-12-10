@@ -372,6 +372,10 @@ class MessageBubble(QWidget):
         self._think_text = ""
         self._setup_ui()
 
+    def set_memory_vault(self, vault):
+        """Inject MemoryVault so chat can read memories before each send."""
+        self._memory_vault = vault
+
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -609,6 +613,7 @@ class ChatWidget(QWidget):
         self._transcribe_worker = None
         self._recording = False
         self._record_path: str | None = None
+        self._memory_vault = None
         self._setup_ui()
 
     def _setup_ui(self):
@@ -1103,6 +1108,18 @@ class ChatWidget(QWidget):
         if self._cm.should_compress(self._mm):
             messages = self._cm.compress(messages, self._mm, self._sm.all())
             self.compress_bar.setVisible(True)
+
+        # Inject memory context if vault is available
+        if self._memory_vault:
+            mem_prompt = self._memory_vault.get_context_prompt(text)
+            if mem_prompt:
+                # Prepend as system message if not already present
+                if not messages or messages[0].get("role") != "system":
+                    messages = [{"role": "system", "content": mem_prompt}] + messages
+                else:
+                    messages[0]["content"] = mem_prompt + "
+
+" + messages[0]["content"]
 
         mode = self.thinking_bar.current_mode()
         model_name = self._mm.model_name()

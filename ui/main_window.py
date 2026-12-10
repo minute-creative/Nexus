@@ -23,6 +23,12 @@ from ui.quick_bar import QuickBar
 from backend.hotkey_manager import HotkeyManager
 from backend.screen_capture import ScreenCapture
 from backend.quick_actions import get_action, build_messages
+from backend.memory_vault import MemoryVault
+from backend.memory_extractor import MemoryExtractor
+from backend.conversation_index import ConversationIndex
+from backend.sync_manager import SyncManager
+from ui.memory_panel import MemoryPanel
+from ui.sync_status_widget import SyncStatusWidget
 
 
 class MainWindow(QMainWindow):
@@ -74,6 +80,14 @@ class MainWindow(QMainWindow):
 
         self._screen_capture = ScreenCapture()
         self._screen_capture.captured.connect(self._on_screen_captured)
+
+        # Phase 3 — Memory + Sync
+        self._memory_vault = MemoryVault()
+        self._memory_extractor = MemoryExtractor()
+        self._conv_index = ConversationIndex()
+        self._sync_manager = SyncManager(self._sm, self)
+        self._sync_manager.status_changed.connect(self._on_sync_status)
+        self.chat.set_memory_vault(self._memory_vault)
 
     # ── First-run wizard ──────────────────────────────────────────────────────
 
@@ -673,6 +687,28 @@ class MainWindow(QMainWindow):
                 if reply == QMessageBox.Yes:
                     self._load_model_with_autotune(path)
                 break
+
+    # ── Memory & sync ────────────────────────────────────────────────────────
+
+    def _on_sync_status(self, status: str):
+        """Forward sync status to tray tooltip."""
+        self._tray.set_status(f"Sync: {status}")
+
+    def _extract_memories_async(self, messages: list):
+        """Run memory extraction in background (non-blocking)."""
+        QTimer.singleShot(1500, lambda: self._do_extract_memories(messages))
+
+    def _do_extract_memories(self, messages: list):
+        facts = self._memory_extractor.extract(messages, self._mm)
+        for item in facts:
+            self._memory_vault.remember(
+                item.get("category", "facts"),
+                item.get("fact", ""),
+            )
+
+    def _index_conversation(self, conv: dict):
+        """Store a lightweight keyword summary for the conversation."""
+        QTimer.singleShot(500, lambda: self._conv_index.index_conversation(conv))
 
     # ── Quick bar / hotkeys ───────────────────────────────────────────────────
 

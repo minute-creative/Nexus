@@ -838,3 +838,236 @@ class TestHotkeyManager:
         from backend.hotkey_manager import HotkeyManager
         hk = HotkeyManager()
         hk.stop()  # Should not raise
+
+
+# ── Phase 3 tests ─────────────────────────────────────────────────────────────
+
+class TestMemoryVault:
+    def _vault(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        return MemoryVault(str(tmp_path / "memory"))
+
+    def test_creates_default_files(self, tmp_path):
+        v = self._vault(tmp_path)
+        assert (tmp_path / "memory" / "preferences.md").exists()
+
+    def test_remember_and_recall(self, tmp_path):
+        v = self._vault(tmp_path)
+        v.remember("facts", "Uses VS Code")
+        results = v.recall("VS Code")
+        assert any("VS Code" in r for r in results)
+
+    def test_duplicate_not_added(self, tmp_path):
+        v = self._vault(tmp_path)
+        v.remember("facts", "Uses VS Code")
+        v.remember("facts", "Uses VS Code")
+        results = v.recall("VS Code")
+        assert len(results) == 1
+
+    def test_forget_removes_fact(self, tmp_path):
+        v = self._vault(tmp_path)
+        v.remember("facts", "Temporary fact")
+        v.forget("Temporary fact")
+        assert not v.recall("Temporary fact")
+
+    def test_wipe_clears_all(self, tmp_path):
+        v = self._vault(tmp_path)
+        v.remember("preferences", "Likes Python")
+        v.remember("facts", "Uses Linux")
+        v.wipe()
+        assert v.recall("Python") == []
+        assert v.recall("Linux") == []
+
+    def test_get_context_prompt_format(self, tmp_path):
+        v = self._vault(tmp_path)
+        v.remember("facts", "Uses Python")
+        prompt = v.get_context_prompt("Python")
+        assert "What you know about this user:" in prompt
+        assert "Uses Python" in prompt
+
+    def test_empty_query_returns_empty(self, tmp_path):
+        v = self._vault(tmp_path)
+        v.remember("facts", "Something")
+        assert v.recall("") == []
+
+    def test_all_memories_groups_by_category(self, tmp_path):
+        v = self._vault(tmp_path)
+        v.remember("preferences", "Likes concise answers")
+        v.remember("facts", "Uses VS Code")
+        mems = v.all_memories()
+        assert "preferences" in mems
+        assert "facts" in mems
+
+
+class TestMemoryExtractor:
+    def test_empty_messages_returns_empty(self):
+        from backend.memory_extractor import MemoryExtractor
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        result = MemoryExtractor().extract([], mm)
+        assert result == []
+
+    def test_no_model_returns_empty(self):
+        from backend.memory_extractor import MemoryExtractor
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        msgs = [{"role": "user", "content": "I love Python"}]
+        result = MemoryExtractor().extract(msgs, mm)
+        assert result == []
+
+    def test_parse_valid_json(self):
+        from backend.memory_extractor import MemoryExtractor
+        mm = MagicMock()
+        mm.is_loaded.return_value = True
+        mm.complete.return_value = '[{"category": "preferences", "fact": "Prefers Python"}]'
+        msgs = [{"role": "user", "content": "I prefer Python"}]
+        result = MemoryExtractor().extract(msgs, mm)
+        assert len(result) == 1
+        assert result[0]["fact"] == "Prefers Python"
+
+    def test_malformed_json_returns_empty(self):
+        from backend.memory_extractor import MemoryExtractor
+        mm = MagicMock()
+        mm.is_loaded.return_value = True
+        mm.complete.return_value = "Not JSON at all"
+        msgs = [{"role": "user", "content": "hi"}]
+        result = MemoryExtractor().extract(msgs, mm)
+        assert result == []
+
+
+class TestConversationIndex:
+    def _index(self, tmp_path):
+        from backend.conversation_index import ConversationIndex
+        return ConversationIndex(str(tmp_path / "index"))
+
+    def test_index_and_search(self, tmp_path):
+        idx = self._index(tmp_path)
+        conv = {"id": "c1", "title": "Python tutorial", "messages": [
+            {"role": "user", "content": "teach me Python"}
+        ]}
+        idx.index_conversation(conv)
+        results = idx.search("Python")
+        assert any(r["id"] == "c1" for r in results)
+
+    def test_search_empty_query_returns_empty(self, tmp_path):
+        idx = self._index(tmp_path)
+        idx.index_conversation({"id": "c1", "title": "Test", "messages": []})
+        assert idx.search("") == []
+
+    def test_remove_deletes_entry(self, tmp_path):
+        idx = self._index(tmp_path)
+        idx.index_conversation({"id": "c1", "title": "Test", "messages": []})
+        idx.remove("c1")
+        assert idx.search("Test") == []
+
+    def test_suggest_related_excludes_self(self, tmp_path):
+        idx = self._index(tmp_path)
+        c1 = {"id": "c1", "title": "Python tips", "messages": [
+            {"role": "user", "content": "Python tips and tricks"}
+        ]}
+        c2 = {"id": "c2", "title": "Python basics", "messages": [
+            {"role": "user", "content": "Python for beginners"}
+        ]}
+        idx.index_conversation(c1)
+        idx.index_conversation(c2)
+        related = idx.suggest_related(c1)
+        assert all(r["id"] != "c1" for r in related)
+
+    def test_persists_across_instances(self, tmp_path):
+        from backend.conversation_index import ConversationIndex
+        idx1 = ConversationIndex(str(tmp_path / "index"))
+        idx1.index_conversation({"id": "c1", "title": "Persistent", "messages": []})
+        idx2 = ConversationIndex(str(tmp_path / "index"))
+        assert idx2.search("Persistent")
+
+
+class TestDataManifest:
+    def test_synced_dirs_defined(self):
+        from backend.data_manifest import NexusDataLayout
+        assert "conversations" in NexusDataLayout.SYNCED_DIRS
+        assert "memory" in NexusDataLayout.SYNCED_DIRS
+
+    def test_device_dirs_not_in_synced(self):
+        from backend.data_manifest import NexusDataLayout
+        for d in NexusDataLayout.DEVICE_DIRS:
+            assert d not in NexusDataLayout.SYNCED_DIRS
+
+    def test_gitignore_excludes_models(self):
+        from backend.data_manifest import NexusDataLayout
+        content = NexusDataLayout.gitignore_content()
+        assert "models/" in content
+        assert "*.gguf" in content
+
+    def test_gitignore_excludes_device_id(self):
+        from backend.data_manifest import NexusDataLayout
+        assert ".device_id" in NexusDataLayout.gitignore_content()
+
+
+class TestVaultExporter:
+    def test_export_creates_zip(self, tmp_path):
+        import zipfile as zf
+        from backend.vault_exporter import VaultExporter
+        nexus = tmp_path / ".nexus"
+        (nexus / "conversations").mkdir(parents=True)
+        (nexus / "conversations" / "chat1.json").write_text('{"id": "1"}')
+
+        exporter = VaultExporter(nexus)
+        out = exporter.export_vault(tmp_path / "backup.zip")
+        assert out.exists()
+        with zf.ZipFile(out) as z:
+            assert "conversations/chat1.json" in z.namelist()
+            assert "manifest.json" in z.namelist()
+
+    def test_import_merge_preserves_existing(self, tmp_path):
+        import zipfile as zf, json
+        from backend.vault_exporter import VaultExporter
+        nexus = tmp_path / ".nexus"
+        (nexus / "conversations").mkdir(parents=True)
+        (nexus / "conversations" / "existing.json").write_text('{"id": "local"}')
+
+        zip_path = tmp_path / "backup.zip"
+        with zf.ZipFile(zip_path, "w") as z:
+            z.writestr("manifest.json", '{"version": "1.0"}')
+            z.writestr("conversations/existing.json", '{"id": "remote"}')
+
+        VaultExporter(nexus).import_vault(zip_path, merge=True)
+        content = json.loads((nexus / "conversations" / "existing.json").read_text())
+        assert content["id"] == "local"
+
+    def test_import_overwrite_replaces(self, tmp_path):
+        import zipfile as zf, json
+        from backend.vault_exporter import VaultExporter
+        nexus = tmp_path / ".nexus"
+        (nexus / "conversations").mkdir(parents=True)
+        (nexus / "conversations" / "c.json").write_text('{"id": "old"}')
+
+        zip_path = tmp_path / "backup.zip"
+        with zf.ZipFile(zip_path, "w") as z:
+            z.writestr("manifest.json", '{"version": "1.0"}')
+            z.writestr("conversations/c.json", '{"id": "new"}')
+
+        VaultExporter(nexus).import_vault(zip_path, merge=False)
+        content = json.loads((nexus / "conversations" / "c.json").read_text())
+        assert content["id"] == "new"
+
+
+class TestGitSync:
+    def test_device_id_created(self, tmp_path):
+        from backend.git_sync import GitSync
+        sync = GitSync(tmp_path)
+        assert (tmp_path / ".device_id").exists()
+        assert sync._device_id.startswith("nexus-")
+
+    def test_device_id_persists(self, tmp_path):
+        from backend.git_sync import GitSync
+        sync1 = GitSync(tmp_path)
+        sync2 = GitSync(tmp_path)
+        assert sync1._device_id == sync2._device_id
+
+    def test_gitignore_written(self, tmp_path):
+        from backend.git_sync import GitSync
+        sync = GitSync(tmp_path)
+        sync._write_gitignore()
+        content = (tmp_path / ".gitignore").read_text()
+        assert "models/" in content
+        assert "*.gguf" in content
