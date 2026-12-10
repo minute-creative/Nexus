@@ -6,13 +6,14 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QScrollArea, QPlainTextEdit, QTextBrowser, QSizePolicy,
     QFileDialog, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
-    QApplication,
+    QApplication, QProgressBar,
 )
 from PySide6.QtCore import Qt, Signal, QSize, QTimer
 from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent
 
 from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
 from backend.context_manager import ContextManager
+from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
 
 # ── Syntax highlighting ─────────────────────────────────────────────────────
 
@@ -272,13 +273,20 @@ class MessageBubble(QWidget):
 
 # ── Chat input with drag & drop support ───────────────────────────────────────
 
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
 class ChatInput(QPlainTextEdit):
     submit = Signal()
-    image_dropped = Signal(str)  # path
+    image_dropped = Signal(str)   # image path
+    audio_dropped = Signal(str)   # audio path
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setPlaceholderText("Message Nexus… (Enter to send, Shift+Enter for newline)")
+        self.setPlaceholderText(
+            "Message Nexus… (Enter to send, Shift+Enter for newline)\n"
+            "Drop an image or voice note here to attach"
+        )
         self.setMaximumHeight(120)
         self.setMinimumHeight(44)
         self.document().contentsChanged.connect(self._resize)
@@ -297,7 +305,7 @@ class ChatInput(QPlainTextEdit):
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
             paths = [u.toLocalFile() for u in event.mimeData().urls()]
-            if any(Path(p).suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp") for p in paths):
+            if any(Path(p).suffix.lower() in _IMAGE_EXTS | SUPPORTED_EXTS for p in paths):
                 event.acceptProposedAction()
                 return
         super().dragEnterEvent(event)
@@ -305,8 +313,11 @@ class ChatInput(QPlainTextEdit):
     def dropEvent(self, event: QDropEvent):
         for url in event.mimeData().urls():
             path = url.toLocalFile()
-            if Path(path).suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+            ext = Path(path).suffix.lower()
+            if ext in _IMAGE_EXTS:
                 self.image_dropped.emit(path)
+            elif ext in SUPPORTED_EXTS:
+                self.audio_dropped.emit(path)
         event.acceptProposedAction()
 
 
@@ -324,7 +335,10 @@ class ChatWidget(QWidget):
         self._conv = None
         self._worker = None
         self._current_bubble = None
-        self._pending_image: str | None = None  # path of attached image
+        self._pending_image: str | None = None
+        self._transcribe_worker = None
+        self._recording = False
+        self._record_path: str | None = None
         self._setup_ui()
 
     def _setup_ui(self):
@@ -408,7 +422,7 @@ class ChatWidget(QWidget):
         self.mcp_status.setVisible(False)
         ial.addWidget(self.mcp_status)
 
-        # Image attachment preview
+        # Attachment / transcription status bar
         self.attach_bar = QWidget()
         ab = QHBoxLayout(self.attach_bar)
         ab.setContentsMargins(0, 0, 0, 0)
@@ -423,18 +437,43 @@ class ChatWidget(QWidget):
         self.attach_bar.setVisible(False)
         ial.addWidget(self.attach_bar)
 
+        # Transcription progress bar (hidden when idle)
+        self.transcribe_bar = QProgressBar()
+        self.transcribe_bar.setRange(0, 0)  # indeterminate
+        self.transcribe_bar.setFixedHeight(4)
+        self.transcribe_bar.setTextVisible(False)
+        self.transcribe_bar.setStyleSheet(
+            "QProgressBar{background:#27272a;border:none;border-radius:2px}"
+            "QProgressBar::chunk{background:#2563eb;border-radius:2px}"
+        )
+        self.transcribe_bar.setVisible(False)
+        ial.addWidget(self.transcribe_bar)
+
+        self.transcribe_status = QLabel()
+        self.transcribe_status.setStyleSheet("font-size:11px;color:#71717a")
+        self.transcribe_status.setVisible(False)
+        ial.addWidget(self.transcribe_status)
+
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
 
         btn_attach = QPushButton("📎")
         btn_attach.setFixedSize(36, 44)
-        btn_attach.setToolTip("Attach image")
+        btn_attach.setToolTip("Attach image (or drop audio for transcription)")
         btn_attach.clicked.connect(self._browse_image)
         input_row.addWidget(btn_attach)
+
+        self.btn_mic = QPushButton("🎙")
+        self.btn_mic.setFixedSize(36, 44)
+        self.btn_mic.setToolTip("Record voice note (click to start/stop)")
+        self.btn_mic.setCheckable(True)
+        self.btn_mic.clicked.connect(self._toggle_recording)
+        input_row.addWidget(self.btn_mic)
 
         self.input = ChatInput()
         self.input.submit.connect(self._send)
         self.input.image_dropped.connect(self._attach_image)
+        self.input.audio_dropped.connect(self._transcribe_audio)
         input_row.addWidget(self.input)
 
         self.btn_send = QPushButton("Send")
@@ -539,6 +578,100 @@ class ChatWidget(QWidget):
                 "gif": "image/gif", "webp": "image/webp"}.get(ext, "image/png")
         with open(path, "rb") as f:
             return mime, base64.b64encode(f.read()).decode()
+
+    # ── Audio / transcription ─────────────────────────────────────────────────
+
+    def _transcribe_audio(self, path: str):
+        if self._transcribe_worker and self._transcribe_worker.isRunning():
+            return
+        self.transcribe_bar.setVisible(True)
+        self.transcribe_status.setText(f"🎙 Transcribing {Path(path).name}…")
+        self.transcribe_status.setVisible(True)
+        self.input.setEnabled(False)
+
+        self._transcribe_worker = TranscribeWorker(path)
+        self._transcribe_worker.progress.connect(self.transcribe_status.setText)
+        self._transcribe_worker.finished.connect(self._on_transcribed)
+        self._transcribe_worker.error.connect(self._on_transcribe_error)
+        self._transcribe_worker.start()
+
+    def _on_transcribed(self, text: str):
+        self.transcribe_bar.setVisible(False)
+        self.transcribe_status.setVisible(False)
+        self.input.setEnabled(True)
+        if text:
+            current = self.input.toPlainText().strip()
+            self.input.setPlainText((current + "\n" + text).strip() if current else text)
+            self.input.moveCursor(self.input.textCursor().End)
+        self.input.setFocus()
+
+    def _on_transcribe_error(self, msg: str):
+        self.transcribe_bar.setVisible(False)
+        self.transcribe_status.setText(f"⚠ Transcription failed: {msg}")
+        self.transcribe_status.setStyleSheet("font-size:11px;color:#ef4444")
+        self.input.setEnabled(True)
+        QTimer.singleShot(5000, lambda: (
+            self.transcribe_status.setVisible(False),
+            self.transcribe_status.setStyleSheet("font-size:11px;color:#71717a"),
+        ))
+
+    def _toggle_recording(self, checked: bool):
+        if checked:
+            self._start_recording()
+        else:
+            self._stop_recording()
+
+    def _start_recording(self):
+        try:
+            import sounddevice as sd
+            import soundfile as sf
+            import tempfile, numpy as np
+        except ImportError:
+            QMessageBox.warning(
+                self, "Missing dependency",
+                "Install sounddevice and soundfile to record audio:\n"
+                "pip install sounddevice soundfile"
+            )
+            self.btn_mic.setChecked(False)
+            return
+
+        import tempfile
+        self._record_path = tempfile.mktemp(suffix=".wav")
+        self._recorded_frames = []
+        self._sample_rate = 16000
+
+        import sounddevice as sd
+
+        def callback(indata, frames, time, status):
+            self._recorded_frames.append(indata.copy())
+
+        self._stream = sd.InputStream(
+            samplerate=self._sample_rate,
+            channels=1,
+            dtype="float32",
+            callback=callback,
+        )
+        self._stream.start()
+        self.btn_mic.setStyleSheet("color:#ef4444")
+        self.transcribe_status.setText("🔴 Recording… click 🎙 again to stop")
+        self.transcribe_status.setVisible(True)
+
+    def _stop_recording(self):
+        self.btn_mic.setStyleSheet("")
+        try:
+            self._stream.stop()
+            self._stream.close()
+        except Exception:
+            pass
+
+        if not self._recorded_frames:
+            self.transcribe_status.setVisible(False)
+            return
+
+        import numpy as np, soundfile as sf
+        audio = np.concatenate(self._recorded_frames, axis=0)
+        sf.write(self._record_path, audio, self._sample_rate)
+        self._transcribe_audio(self._record_path)
 
     # ── System prompt ─────────────────────────────────────────────────────────
 
