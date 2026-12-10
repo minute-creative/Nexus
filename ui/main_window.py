@@ -203,10 +203,12 @@ class MainWindow(QMainWindow):
                 result = auto_tune(hw, model_name=Path(path).stem, model_path=path)
                 if self._sm.get("model.auto_threads", True):
                     self._sm.set("model.n_threads", result.n_threads)
+                    self._sm.set("model.n_threads_batch", result.n_threads_batch)
                 if self._sm.get("model.auto_gpu_layers", True):
                     self._sm.set("model.n_gpu_layers", result.n_gpu_layers)
                 self._sm.set("model.n_ctx", result.n_ctx)
                 self._sm.set("model.n_batch", result.n_batch)
+                self._sm.set("model.flash_attn", result.flash_attn)
             except Exception:
                 pass
 
@@ -218,7 +220,9 @@ class MainWindow(QMainWindow):
                           n_threads=self._sm.get("model.n_threads", 4),
                           n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
                           n_batch=self._sm.get("model.n_batch", 512),
-                          use_mmap=True, use_mlock=False)
+                          n_threads_batch=self._sm.get("model.n_threads_batch", 0),
+                          use_mmap=True, use_mlock=False,
+                          flash_attn=self._sm.get("model.flash_attn", False))
             self._sm.set("model.path", path)
             self._update_status()
         except Exception as e:

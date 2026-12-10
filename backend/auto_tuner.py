@@ -8,10 +8,12 @@ from backend.hardware_detector import SystemInfo
 class TuneResult:
     n_ctx: int = 4096
     n_threads: int = 4
+    n_threads_batch: int = 0
     n_batch: int = 512
     n_gpu_layers: int = 0
     use_mmap: bool = True
     use_mlock: bool = False
+    flash_attn: bool = False
     backend: str = "cpu"
     gpu_name: str = ""
     explanation: list = None
@@ -82,15 +84,19 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # P-cores are much faster for GEMM operations
     if hw.cpu.is_hybrid and hw.cpu.p_cores > 0:
         result.n_threads = max(2, hw.cpu.p_cores)
+        result.n_threads_batch = max(result.n_threads, hw.cpu.p_cores + hw.cpu.e_cores)
         result.explanation.append(
-            f"Threads: {result.n_threads} (P-cores only, "
+            f"Threads: {result.n_threads} gen / {result.n_threads_batch} batch "
+            f"(P-cores only for gen, all cores for prompt eval, "
             f"{hw.cpu.p_cores}P + {hw.cpu.e_cores}E hybrid CPU)"
         )
     else:
         phys = hw.cpu.cores_physical
         result.n_threads = max(2, phys - 1) if phys > 1 else max(1, phys)
+        result.n_threads_batch = max(result.n_threads, phys)
         result.explanation.append(
-            f"Threads: {result.n_threads} (of {phys} physical cores)"
+            f"Threads: {result.n_threads} gen / {result.n_threads_batch} batch "
+            f"(of {phys} physical cores)"
         )
 
     # ── Batch size ────────────────────────────────────────────────────────
@@ -127,9 +133,10 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
         f"(model max: {model_ctx_limit}, RAM allows: ~{max_ctx_by_ram})"
     )
 
-    # ── mmap ─────────────────────────────────────────────────────────────
+    # ── mmap / flash attention ──────────────────────────────────────────
     result.use_mmap = True
     result.use_mlock = False
+    result.flash_attn = bool(hw.gpus and hw.recommended_gpu_index >= 0)
 
     # ── GPU layers ───────────────────────────────────────────────────────
     if not hw.gpus or hw.recommended_gpu_index < 0:
@@ -197,7 +204,8 @@ def format_tune_result(r: TuneResult) -> str:
     lines = [
         f"Backend: {r.backend.upper()}" + (f" ({r.gpu_name})" if r.gpu_name else ""),
         f"GPU layers: {r.n_gpu_layers}",
-        f"Threads: {r.n_threads}",
+        f"Flash attention: {r.flash_attn}",
+        f"Threads: {r.n_threads} gen / {r.n_threads_batch} batch",
         f"Batch size: {r.n_batch}",
         f"Context: {r.n_ctx}",
         f"mmap: {r.use_mmap}",

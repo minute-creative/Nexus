@@ -194,6 +194,30 @@ class TestAutoTuner:
         result = auto_tune(hw)
         assert result.n_threads == 6
 
+    def test_hybrid_batch_threads_use_all_cores(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        hw.cpu.is_hybrid = True
+        hw.cpu.p_cores = 6
+        hw.cpu.e_cores = 4
+        result = auto_tune(hw)
+        assert result.n_threads_batch >= 10  # 6P + 4E
+
+    def test_flash_attn_enabled_with_gpu(self):
+        from backend.auto_tuner import auto_tune
+        from backend.hardware_detector import GPUInfo
+        gpu = GPUInfo(name="RTX 4090", vendor="nvidia", vram_mb=24000,
+                      cuda_available=True, vulkan_available=True)
+        hw = self._make_hw(gpus=[gpu], recommended_backend="cuda", recommended_gpu_index=0)
+        result = auto_tune(hw)
+        assert result.flash_attn is True
+
+    def test_flash_attn_disabled_without_gpu(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        result = auto_tune(hw)
+        assert result.flash_attn is False
+
     def test_batch_scales_with_ram(self):
         from backend.auto_tuner import auto_tune
         hw_low = self._make_hw(ram_available_mb=6000, ram_total_mb=8000)

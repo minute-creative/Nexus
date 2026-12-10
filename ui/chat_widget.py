@@ -43,6 +43,24 @@ def _highlight(code: str, lang: str) -> str:
     return h.replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
 
 
+_RE_CODE_BLOCK = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
+_RE_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+_RE_BOLD_ITALIC = re.compile(r"\*\*\*(.+?)\*\*\*")
+_RE_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_RE_ITALIC = re.compile(r"\*(.+?)\*")
+_RE_H3 = re.compile(r"^#{3}\s+(.+)$", re.MULTILINE)
+_RE_H2 = re.compile(r"^#{2}\s+(.+)$", re.MULTILINE)
+_RE_H1 = re.compile(r"^#{1}\s+(.+)$", re.MULTILINE)
+_RE_HR = re.compile(r"^---$", re.MULTILINE)
+_RE_TABLE = re.compile(r"(\|.+\|\n)+")
+_RE_TABLE_SEP = re.compile(r"^\|[-| ]+\|$")
+_RE_UL = re.compile(r"((?:^[-*]\s+.+$\n?)+)", re.MULTILINE)
+_RE_UL_ITEMS = re.compile(r"^[-*]\s+(.+)$", re.MULTILINE)
+_RE_OL = re.compile(r"((?:^\d+\.\s+.+$\n?)+)", re.MULTILINE)
+_RE_OL_ITEMS = re.compile(r"^\d+\.\s+(.+)$", re.MULTILINE)
+_RE_DOUBLE_NL = re.compile(r"\n{2,}")
+
+
 def _md_to_html(text: str) -> str:
     def _code_block(m):
         lang, code = m.group(1) or "", m.group(2)
@@ -54,23 +72,23 @@ def _md_to_html(text: str) -> str:
             f'<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',Consolas,monospace;font-size:13px;'
             f'line-height:1.5;overflow-x:auto;white-space:pre-wrap">{hl}</pre></div>'
         )
-    text = re.sub(r"```(\w*)\n(.*?)```", _code_block, text, flags=re.DOTALL)
-    text = re.sub(r"`([^`\n]+)`",
+    text = _RE_CODE_BLOCK.sub(_code_block, text)
+    text = _RE_INLINE_CODE.sub(
         r'<code style="background:#1e1e2e;border:1px solid #27272a;border-radius:3px;'
         r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#c3e88d">\1</code>', text)
-    text = re.sub(r"\*\*\*(.+?)\*\*\*", r"<b><em>\1</em></b>", text)
-    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
-    text = re.sub(r"\*(.+?)\*", r"<em>\1</em>", text)
-    text = re.sub(r"^#{3}\s+(.+)$", r'<h3 style="margin:12px 0 4px">\1</h3>', text, flags=re.MULTILINE)
-    text = re.sub(r"^#{2}\s+(.+)$", r'<h2 style="margin:14px 0 6px">\1</h2>', text, flags=re.MULTILINE)
-    text = re.sub(r"^#{1}\s+(.+)$", r'<h1 style="margin:16px 0 8px">\1</h1>', text, flags=re.MULTILINE)
-    text = re.sub(r"^---$", r'<hr style="border:none;border-top:1px solid #27272a;margin:12px 0">', text, flags=re.MULTILINE)
+    text = _RE_BOLD_ITALIC.sub(r"<b><em>\1</em></b>", text)
+    text = _RE_BOLD.sub(r"<b>\1</b>", text)
+    text = _RE_ITALIC.sub(r"<em>\1</em>", text)
+    text = _RE_H3.sub(r'<h3 style="margin:12px 0 4px">\1</h3>', text)
+    text = _RE_H2.sub(r'<h2 style="margin:14px 0 6px">\1</h2>', text)
+    text = _RE_H1.sub(r'<h1 style="margin:16px 0 8px">\1</h1>', text)
+    text = _RE_HR.sub(r'<hr style="border:none;border-top:1px solid #27272a;margin:12px 0">', text)
 
     def _table(m):
         rows = m.group(0).strip().split("\n")
         html = '<table style="border-collapse:collapse;width:100%;margin:8px 0">'
         for i, row in enumerate(rows):
-            if re.match(r"^\|[-| ]+\|$", row.strip()):
+            if _RE_TABLE_SEP.match(row.strip()):
                 continue
             cells = [c.strip() for c in row.strip().strip("|").split("|")]
             tag = "th" if i == 0 else "td"
@@ -78,19 +96,19 @@ def _md_to_html(text: str) -> str:
             style = f'style="border:1px solid #27272a;padding:6px 12px;text-align:left;{st}"'
             html += "<tr>" + "".join(f"<{tag} {style}>{c}</{tag}>" for c in cells) + "</tr>"
         return html + "</table>"
-    text = re.sub(r"(\|.+\|\n)+", _table, text)
+    text = _RE_TABLE.sub(_table, text)
 
     def _ul(m):
-        items = re.findall(r"^[-*]\s+(.+)$", m.group(0), re.MULTILINE)
+        items = _RE_UL_ITEMS.findall(m.group(0))
         return '<ul style="margin:4px 0;padding-left:20px">' + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ul>"
-    text = re.sub(r"((?:^[-*]\s+.+$\n?)+)", _ul, text, flags=re.MULTILINE)
+    text = _RE_UL.sub(_ul, text)
 
     def _ol(m):
-        items = re.findall(r"^\d+\.\s+(.+)$", m.group(0), re.MULTILINE)
+        items = _RE_OL_ITEMS.findall(m.group(0))
         return '<ol style="margin:4px 0;padding-left:20px">' + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ol>"
-    text = re.sub(r"((?:^\d+\.\s+.+$\n?)+)", _ol, text, flags=re.MULTILINE)
+    text = _RE_OL.sub(_ol, text)
 
-    text = re.sub(r"\n{2,}", "</p><p>", text)
+    text = _RE_DOUBLE_NL.sub("</p><p>", text)
     text = text.replace("\n", "<br>")
     return f'<p style="margin:0;line-height:1.6">{text}</p>'
 
@@ -788,9 +806,15 @@ class ChatWidget(QWidget):
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, bubble)
 
     def _scroll_to_bottom(self):
-        QTimer.singleShot(50, lambda: self.scroll.verticalScrollBar().setValue(
-            self.scroll.verticalScrollBar().maximum()
-        ))
+        if not hasattr(self, '_scroll_timer'):
+            self._scroll_timer = QTimer(self)
+            self._scroll_timer.setSingleShot(True)
+            self._scroll_timer.setInterval(50)
+            self._scroll_timer.timeout.connect(
+                lambda: self.scroll.verticalScrollBar().setValue(
+                    self.scroll.verticalScrollBar().maximum()))
+        if not self._scroll_timer.isActive():
+            self._scroll_timer.start()
 
     def _update_title(self, title: str):
         self.title_label.setText(title)

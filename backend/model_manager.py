@@ -95,7 +95,7 @@ class InferenceWorker(QThread):
 
     def run(self):
         try:
-            full_text = ""
+            _parts = []
             _in_think = False
             _think_buf = ""
             _ans_buf = ""
@@ -104,7 +104,7 @@ class InferenceWorker(QThread):
                 if self._stop:
                     break
                 tok = chunk
-                full_text += tok
+                _parts.append(tok)
 
                 # Route thinking tokens
                 combined = _think_buf + _ans_buf + tok
@@ -131,7 +131,7 @@ class InferenceWorker(QThread):
                     else:
                         self.think_token_received.emit(tok)
 
-            self.finished.emit(full_text)
+            self.finished.emit("".join(_parts))
         except Exception as e:
             self.error.emit(str(e))
 
@@ -147,17 +147,23 @@ class ModelManager:
 
     def load(self, path: str, n_ctx: int = 4096, n_threads: int = 4,
              n_gpu_layers: int = 0, n_batch: int = 512,
-             use_mmap: bool = True, use_mlock: bool = False):
+             n_threads_batch: int = 0,
+             use_mmap: bool = True, use_mlock: bool = False,
+             flash_attn: bool = False):
         self.unload()
         from llama_cpp import Llama
+        if n_threads_batch <= 0:
+            n_threads_batch = n_threads
         self._model = Llama(
             model_path=path,
             n_ctx=n_ctx,
             n_batch=n_batch,
             n_threads=n_threads,
+            n_threads_batch=n_threads_batch,
             n_gpu_layers=n_gpu_layers,
             use_mmap=use_mmap,
             use_mlock=use_mlock,
+            flash_attn=flash_attn,
             verbose=False,
         )
         self._model_path = path
@@ -181,6 +187,7 @@ class ModelManager:
             temperature=gen_settings.get("temperature", 0.7),
             top_p=gen_settings.get("top_p", 0.9),
             top_k=gen_settings.get("top_k", 40),
+            min_p=gen_settings.get("min_p", 0.05),
             repeat_penalty=gen_settings.get("repeat_penalty", 1.1),
             stream=True,
         ):

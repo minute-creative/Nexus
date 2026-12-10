@@ -40,14 +40,25 @@ ui/
 
 Run this checklist before committing ANY code change. Every item must pass.
 
-### 1. Performance
-- [ ] **No O(n^2) rendering**: Never call setHtml/setPlainText on every token. Batch UI updates with a QTimer (50ms debounce minimum).
-- [ ] **No duplicate work**: If the same data is computed in multiple methods, extract to one shared method. Search for copy-pasted loops.
-- [ ] **No dead code**: Every function, import, and variable must be referenced. No commented-out code, no unreachable branches, no unused reads.
-- [ ] **Subprocess calls have timeouts**: Every `subprocess.run` and `_run()`/`_ps()` call must have a timeout. Default 5-8s for detection, 30s for downloads.
+### 1. Performance — Inference Speed
+- [ ] **n_threads_batch separate from n_threads**: Prompt eval (batch) can use ALL cores. Token generation should use P-cores only on hybrid CPUs, or phys-1 on regular CPUs. Always set both.
+- [ ] **flash_attn enabled with GPU**: When GPU layers > 0, enable `flash_attn=True` for 2x KV cache memory efficiency and faster attention.
+- [ ] **min_p sampling enabled**: Use `min_p=0.05` alongside top_k/top_p — better quality filtering with less compute than top_k alone.
+- [ ] **Precompiled regexes for hot paths**: Any regex used during token streaming (markdown rendering, think tag parsing) must be compiled at module level, not inside the function.
+- [ ] **String building uses list+join, not concatenation**: In tight loops (token accumulation), append to a list and join at the end. `str += tok` creates a new object per token.
+- [ ] **Scroll coalescing**: Use a single reusable QTimer for scroll-to-bottom. Never fire `QTimer.singleShot` per token.
+
+### 1b. Performance — Resource Budget
 - [ ] **GPU layers respect VRAM budget**: Never set n_gpu_layers without checking actual VRAM minus reserves (15% KV cache + 200MB overhead).
 - [ ] **Context size respects RAM**: n_ctx must be bounded by `(available_ram - model_size - 2GB) / kv_per_token`. Never snap to a higher power-of-2 that exceeds the RAM budget.
-- [ ] **Thread count uses P-cores only on hybrid CPUs**: Intel 12th+ gen must pin to P-cores. Never schedule inference threads on E-cores.
+- [ ] **Thread count uses P-cores only on hybrid CPUs**: Intel 12th+ gen must pin generation to P-cores. Batch processing can use all cores.
+- [ ] **Subprocess calls have timeouts**: Every `subprocess.run` must have a timeout. Default 5-8s for detection, 30s for downloads.
+
+### 1c. Performance — UI Responsiveness
+- [ ] **No O(n^2) rendering**: Never call setHtml/setPlainText on every token. Batch UI updates with a QTimer (50ms debounce minimum).
+- [ ] **No duplicate work**: If the same data is computed in multiple methods, extract to one shared method.
+- [ ] **No dead code**: Every function, import, and variable must be referenced.
+- [ ] **No blocking I/O on main thread**: KV cache save/load, model loading, hardware detection, network calls must all run off the UI thread.
 
 ### 2. Correctness
 - [ ] **No deprecated Windows APIs**: Never use `wmic` (removed in Win11 24H2+). Use `Get-CimInstance` via PowerShell.
@@ -92,6 +103,12 @@ Run this checklist before committing ANY code change. Every item must pass.
 8. Snapping context size to a power-of-2 that exceeds available RAM
 9. Loading a model without auto-tuning first (skipping hardware detection)
 10. Running hardware detection on the main UI thread (causes freeze)
+11. Using same thread count for generation and batch — batch (prompt eval) should use all cores
+12. Not enabling flash_attn when GPU is available — halves KV cache memory, faster attention
+13. Compiling regexes inside functions called per-token during streaming
+14. Using `full_text += token` in tight loops instead of list append + join
+15. Firing `QTimer.singleShot` per token for scrolling instead of a single reusable timer
+16. Not passing `min_p` to llama-cpp — better quality filtering than top_k alone
 
 ## Style
 - Dark theme: zinc palette (#0d0d0f background, #f4f4f5 text, #27272a borders)
