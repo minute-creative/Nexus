@@ -698,3 +698,64 @@ class TestTheme:
         from ui.theme import get_system_theme
         result = get_system_theme()
         assert result in ("dark", "light")
+
+
+# ── Conversation Search ───────────────────────────────────────────────────────
+
+class TestConversationSearch:
+    def _sm_with_convs(self):
+        from unittest.mock import MagicMock
+        sm = MagicMock()
+        sm.load_conversations.return_value = [
+            {
+                "id": "conv1", "title": "Python tutorial",
+                "current_branch": "main",
+                "messages_by_branch": {"main": [
+                    {"role": "user", "content": "How do I use list comprehensions?"},
+                    {"role": "assistant", "content": "List comprehensions are a concise way..."},
+                ]},
+            },
+            {
+                "id": "conv2", "title": "SQL database design",
+                "current_branch": "main",
+                "messages_by_branch": {"main": [
+                    {"role": "user", "content": "What is normalization?"},
+                ]},
+            },
+        ]
+        return sm
+
+    def test_finds_title_match(self):
+        from backend.conversation_search import search_conversations as _search_conversations
+        results = _search_conversations(self._sm_with_convs(), "Python")
+        assert len(results) >= 1
+        assert results[0]["conv_id"] == "conv1"
+
+    def test_finds_content_match(self):
+        from backend.conversation_search import search_conversations as _search_conversations
+        results = _search_conversations(self._sm_with_convs(), "comprehension")
+        assert len(results) >= 1
+        assert results[0]["conv_id"] == "conv1"
+
+    def test_returns_empty_for_no_match(self):
+        from backend.conversation_search import search_conversations as _search_conversations
+        results = _search_conversations(self._sm_with_convs(), "xyzzy_notexist")
+        assert results == []
+
+    def test_returns_empty_for_short_query(self):
+        from backend.conversation_search import search_conversations as _search_conversations
+        results = _search_conversations(self._sm_with_convs(), "P")
+        assert results == []
+
+    def test_snippet_included(self):
+        from backend.conversation_search import search_conversations as _search_conversations
+        results = _search_conversations(self._sm_with_convs(), "normalization")
+        assert len(results) >= 1
+        assert "normalization" in results[0]["snippet"].lower() or \
+               "normalization" in results[0]["title"].lower()
+
+    def test_case_insensitive(self):
+        from backend.conversation_search import search_conversations as _search_conversations
+        results_lower = _search_conversations(self._sm_with_convs(), "python")
+        results_upper = _search_conversations(self._sm_with_convs(), "PYTHON")
+        assert len(results_lower) == len(results_upper)

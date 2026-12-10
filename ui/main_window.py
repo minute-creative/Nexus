@@ -90,6 +90,18 @@ class MainWindow(QMainWindow):
         self._sm.set("appearance.theme", new_theme)
         self._apply_theme()
 
+    # ── Search ────────────────────────────────────────────────────────────────
+
+    def _open_search(self):
+        from ui.search_dialog import SearchDialog
+        dlg = SearchDialog(self._sm, self)
+        dlg.conversation_selected.connect(self._on_search_result)
+        dlg.show()
+
+    def _on_search_result(self, conv_id: str):
+        if conv_id in self._all_convs:
+            self._load_conversation(conv_id)
+
     # ── Menu bar ──────────────────────────────────────────────────────────────
 
     def _build_menu(self):
@@ -107,7 +119,7 @@ class MainWindow(QMainWindow):
 
         edit_menu = mb.addMenu("Edit")
         self._add_action(edit_menu, "Search Conversations", "Ctrl+F",
-                         lambda: self.sidebar.focus_search())
+                         self._open_search)
         self._add_action(edit_menu, "Prompt Library…", "Ctrl+P", self._open_prompt_library)
 
         branch_menu = mb.addMenu("Branch")

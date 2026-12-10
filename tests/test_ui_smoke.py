@@ -384,3 +384,32 @@ class TestTrayIcon:
         assert "Generating" in t.toolTip()
         t.set_generating(False)
         assert "Ready" in t.toolTip()
+
+
+# ── Search Dialog ─────────────────────────────────────────────────────────────
+
+class TestSearchDialog:
+    def _sm(self):
+        sm = MagicMock()
+        sm.load_conversations.return_value = []
+        return sm
+
+    def test_instantiates(self):
+        from ui.search_dialog import SearchDialog
+        d = SearchDialog(self._sm())
+        assert d is not None
+
+    def test_has_input(self):
+        from ui.search_dialog import SearchDialog
+        d = SearchDialog(self._sm())
+        assert d._input is not None
+
+    def test_has_results_list(self):
+        from ui.search_dialog import SearchDialog
+        d = SearchDialog(self._sm())
+        assert d._results is not None
+
+    def test_conversation_selected_signal_exists(self):
+        from ui.search_dialog import SearchDialog
+        d = SearchDialog(self._sm())
+        assert hasattr(d, "conversation_selected")
