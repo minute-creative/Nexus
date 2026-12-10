@@ -380,6 +380,11 @@ class MessageBubble(QWidget):
         """Inject RAGEngine for document-aware context injection."""
         self._rag_engine = rag_engine
 
+    def send_message(self, text: str):
+        """Programmatically submit a user message (used by quick-bar, quick-actions)."""
+        self.input.setPlainText(text)
+        self._send()
+
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -1138,9 +1143,7 @@ class ChatWidget(QWidget):
                 if not messages or messages[0].get("role") != "system":
                     messages = [{"role": "system", "content": mem_prompt}] + messages
                 else:
-                    messages[0]["content"] = mem_prompt + "
-
-" + messages[0]["content"]
+                    messages[0]["content"] = mem_prompt + "\n\n" + messages[0]["content"]
 
         # Inject RAG context from indexed documents
         if self._rag_engine:

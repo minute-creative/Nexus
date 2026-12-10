@@ -101,12 +101,16 @@ class MainWindow(QMainWindow):
         self._conv_index = ConversationIndex()
         self._sync_manager = SyncManager(self._sm, self)
         self._sync_manager.status_changed.connect(self._on_sync_status)
+        self._sync_manager.status_changed.connect(self._sync_dot.set_status)
         self.chat.set_memory_vault(self._memory_vault)
         self.chat.conversation_finished.connect(self._on_conversation_finished)
 
         # Profiles
         self._profile_mgr = ProfileManager()
         self._style_learner = StyleLearner()
+        # Add profile switcher to status bar now that manager is ready
+        self._profile_switcher = ProfileSwitcher(self._profile_mgr, parent=self)
+        self.status.addPermanentWidget(self._profile_switcher)
 
         # Clipboard monitor (notification intelligence)
         self._clip_monitor = ClipboardMonitor(self)
@@ -154,25 +158,14 @@ class MainWindow(QMainWindow):
         """Inject a welcome message from Nexus explaining what it can do."""
         self._new_chat()
         welcome = (
-            "Hi! I'm Nexus — your private, offline AI assistant.
-
-"
-            "Everything runs locally on your device. No data leaves your machine, ever.
-
-"
-            "Here's what I can do:
-"
-            "• **Answer questions** — just type anything
-"
-            "• **Alt+Space** — open me from anywhere on your desktop
-"
-            "• **Drag a .gguf file** onto this window to load a different model
-"
-            "• **Ctrl+Shift+S** — capture a screen region and ask about it
-"
-            "• **Memory** — I'll remember things you tell me across conversations
-
-"
+            "Hi! I'm Nexus \u2014 your private, offline AI assistant.\n\n"
+            "Everything runs locally on your device. No data leaves your machine, ever.\n\n"
+            "Here's what I can do:\n"
+            "\u2022 **Answer questions** \u2014 just type anything\n"
+            "\u2022 **Alt+Space** \u2014 open me from anywhere on your desktop\n"
+            "\u2022 **Drag a .gguf file** onto this window to load a different model\n"
+            "\u2022 **Ctrl+Shift+S** \u2014 capture a screen region and ask about it\n"
+            "\u2022 **Memory** \u2014 I'll remember things you tell me across conversations\n\n"
             "What would you like to explore first?"
         )
         if self._conv:
@@ -243,6 +236,12 @@ class MainWindow(QMainWindow):
         project_menu.addSeparator()
         self._add_action(project_menu, "Add Chat to Project…", "", self._add_to_project)
 
+        tools_menu = mb.addMenu("Tools")
+        self._add_action(tools_menu, "Agent…", "Ctrl+Shift+A", self._open_agent_tab)
+        self._add_action(tools_menu, "Files & RAG…", "Ctrl+Shift+F", self._open_files_tab)
+        self._add_action(tools_menu, "Memory Vault…", "Ctrl+Shift+M", self._open_memory_tab)
+        self._add_action(tools_menu, "Sync Settings…", "", self._open_sync_tab)
+
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
         if shortcut:
@@ -285,6 +284,15 @@ class MainWindow(QMainWindow):
         self._model_combo.setStyleSheet("font-size:11px")
         self._model_combo.currentTextChanged.connect(self._quick_switch_model)
         self.status.addPermanentWidget(self._model_combo)
+
+        # Sync status dot in status bar (signal connected after sync_manager is created)
+        self._sync_dot = SyncStatusWidget()
+        self._sync_dot.setFixedWidth(90)
+        self.status.addPermanentWidget(self._sync_dot)
+
+        # Profile switcher added after profile_manager is ready (see __init__)
+        self._profile_switcher = None
+
         self._refresh_model_combo()
         self._update_status()
 
@@ -591,8 +599,50 @@ class MainWindow(QMainWindow):
 
     # ── Settings ──────────────────────────────────────────────────────────────
 
+    def _open_settings_tab(self, tab_name: str):
+        """Open settings dialog pre-navigated to a specific tab."""
+        dlg = SettingsDialog(
+            self._mm, self._sm, self._cm, self,
+            memory_vault=self._memory_vault,
+            sync_manager=self._sync_manager,
+            doc_indexer=self._doc_indexer,
+            agent_runner=self._agent_runner,
+            auto_manager=self._auto_mgr,
+        )
+        dlg.accent_changed.connect(self._on_accent_changed)
+        dlg.model_loaded.connect(self._update_status)
+        dlg.model_unloaded.connect(self._update_status)
+        dlg.api_server_toggled.connect(self._on_api_toggled)
+        dlg.mcp_connect_requested.connect(self._mcp_connect)
+        dlg.mcp_disconnect_requested.connect(self._mcp_disconnect)
+        # Navigate to the requested tab
+        for i in range(dlg.tabs.count()):
+            if dlg.tabs.tabText(i) == tab_name:
+                dlg.tabs.setCurrentIndex(i)
+                break
+        dlg.exec()
+
+    def _open_agent_tab(self):
+        self._open_settings_tab("Agent")
+
+    def _open_files_tab(self):
+        self._open_settings_tab("Files")
+
+    def _open_memory_tab(self):
+        self._open_settings_tab("Memory")
+
+    def _open_sync_tab(self):
+        self._open_settings_tab("Sync")
+
     def _open_settings(self):
-        dlg = SettingsDialog(self._mm, self._sm, self._cm, self)
+        dlg = SettingsDialog(
+            self._mm, self._sm, self._cm, self,
+            memory_vault=self._memory_vault,
+            sync_manager=self._sync_manager,
+            doc_indexer=self._doc_indexer,
+            agent_runner=self._agent_runner,
+            auto_manager=self._auto_mgr,
+        )
         dlg.accent_changed.connect(self._on_accent_changed)
         dlg.model_loaded.connect(self._update_status)
         dlg.model_unloaded.connect(self._update_status)
@@ -825,14 +875,22 @@ class MainWindow(QMainWindow):
         self.chat.send_message(text)
 
     def _on_quick_action(self, action_id: str, clipboard_text: str):
-        """Run a quick action against clipboard text in a new chat."""
+        """Run a quick action against clipboard text in a new chat with action system prompt."""
         action = get_action(action_id)
         if not action or not clipboard_text:
             return
         self._show_from_tray()
         self._new_chat()
+        # Inject action system prompt into the conversation
+        if self._conv and action.system_prompt:
+            self._conv["messages_by_branch"]["main"] = [
+                {"role": "system", "content": action.system_prompt}
+            ]
+            self._conv["branches"]["main"]["messages"] = [
+                {"role": "system", "content": action.system_prompt}
+            ]
+            self.chat.set_conversation(self._conv)
         messages = build_messages(action, clipboard_text)
-        # Inject system prompt then send user turn
         self.chat.send_message(messages[-1]["content"])
 
     def _on_selection_hotkey(self):

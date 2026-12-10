@@ -138,13 +138,20 @@ class SettingsDialog(QDialog):
     mcp_connect_requested = Signal(dict)
     mcp_disconnect_requested = Signal(str)
 
-    def __init__(self, model_manager, settings_manager, context_manager, parent=None):
+    def __init__(self, model_manager, settings_manager, context_manager, parent=None,
+                 memory_vault=None, sync_manager=None, doc_indexer=None,
+                 agent_runner=None, auto_manager=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.setMinimumSize(640, 500)
+        self.setMinimumSize(700, 540)
         self._mm = model_manager
         self._sm = settings_manager
         self._ctxm = context_manager
+        self._memory_vault = memory_vault
+        self._sync_manager = sync_manager
+        self._doc_indexer = doc_indexer
+        self._agent_runner = agent_runner
+        self._auto_manager = auto_manager
         self._setup_ui()
 
     def _setup_ui(self):
@@ -160,6 +167,10 @@ class SettingsDialog(QDialog):
         self._build_mcp_tab()
         self._build_appearance_tab()
         self._build_system_tab()
+        self._build_memory_tab()
+        self._build_sync_tab()
+        self._build_files_tab()
+        self._build_agent_tab()
 
         btns = QDialogButtonBox(QDialogButtonBox.Close)
         btns.rejected.connect(self.reject)
@@ -745,3 +756,109 @@ class SettingsDialog(QDialog):
     def _clear_kv(self):
         self._ctxm.clear_all_kv()
         self._refresh_kv_info()
+
+    # ── Memory tab ────────────────────────────────────────────────────────────
+
+    def _build_memory_tab(self):
+        from ui.memory_panel import MemoryPanel
+        if self._memory_vault:
+            w = MemoryPanel(self._memory_vault)
+        else:
+            w = QWidget()
+            lyt = QVBoxLayout(w)
+            lyt.addWidget(QLabel("Memory vault not available."))
+        self.tabs.addTab(w, "Memory")
+
+    # ── Sync tab ──────────────────────────────────────────────────────────────
+
+    def _build_sync_tab(self):
+        from ui.sync_settings_panel import SyncSettingsPanel
+        from ui.sync_status_widget import SyncStatusWidget
+        wrapper = QWidget()
+        lyt = QVBoxLayout(wrapper)
+        lyt.setContentsMargins(0, 0, 0, 0)
+        lyt.setSpacing(0)
+        if self._sync_manager:
+            status = SyncStatusWidget()
+            self._sync_manager.status_changed.connect(status.set_status)
+            lyt.addWidget(status)
+        panel = SyncSettingsPanel(self._sm)
+        if self._sync_manager:
+            panel.sync_enabled.connect(
+                lambda url: self._sync_manager.enable(url))
+            panel.sync_disabled.connect(self._sync_manager.disable)
+            panel.export_requested.connect(self._on_export_vault)
+            panel.import_requested.connect(self._on_import_vault)
+        lyt.addWidget(panel, 1)
+        self.tabs.addTab(wrapper, "Sync")
+
+    def _on_export_vault(self):
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from backend.vault_exporter import VaultExporter
+        from pathlib import Path
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Vault", "nexus_vault.zip", "ZIP Archive (*.zip)")
+        if path:
+            try:
+                VaultExporter().export_vault(Path(path))
+                QMessageBox.information(self, "Export", f"Vault exported to {path}")
+            except Exception as e:
+                QMessageBox.critical(self, "Export Error", str(e))
+
+    def _on_import_vault(self):
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from backend.vault_exporter import VaultExporter
+        from pathlib import Path
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Vault", "", "ZIP Archive (*.zip)")
+        if path:
+            try:
+                VaultExporter().import_vault(Path(path), merge=True)
+                QMessageBox.information(self, "Import", "Vault imported successfully.")
+            except Exception as e:
+                QMessageBox.critical(self, "Import Error", str(e))
+
+    # ── Files / RAG tab ───────────────────────────────────────────────────────
+
+    def _build_files_tab(self):
+        from PySide6.QtWidgets import QSplitter
+        from PySide6.QtCore import Qt
+        from ui.index_settings_panel import IndexSettingsPanel
+        from ui.file_chat_widget import FileChatWidget
+        wrapper = QWidget()
+        lyt = QVBoxLayout(wrapper)
+        lyt.setContentsMargins(0, 0, 0, 0)
+        if self._doc_indexer:
+            from backend.rag_engine import RAGEngine
+            rag = RAGEngine(self._doc_indexer)
+            splitter = QSplitter(Qt.Orientation.Horizontal)
+            splitter.addWidget(IndexSettingsPanel(self._doc_indexer))
+            self._file_chat = FileChatWidget(rag)
+            self._file_chat.query_submitted.connect(self._on_file_query)
+            splitter.addWidget(self._file_chat)
+            splitter.setSizes([300, 400])
+            lyt.addWidget(splitter)
+        else:
+            lyt.addWidget(QLabel("Document indexer not available."))
+        self.tabs.addTab(wrapper, "Files")
+
+    def _on_file_query(self, question: str, context_chunks: list):
+        # For now show a message — in a full app this would open a chat
+        from PySide6.QtWidgets import QMessageBox
+        ctx = "\n\n".join(c.get("chunk_text", "") for c in context_chunks[:3])
+        QMessageBox.information(
+            self, "File Query",
+            f"Question: {question}\n\nContext preview:\n{ctx[:400]}"
+        )
+
+    # ── Agent tab ─────────────────────────────────────────────────────────────
+
+    def _build_agent_tab(self):
+        from ui.agent_panel import AgentPanel
+        if self._agent_runner and self._auto_manager:
+            w = AgentPanel(self._agent_runner, self._auto_manager)
+        else:
+            w = QWidget()
+            lyt = QVBoxLayout(w)
+            lyt.addWidget(QLabel("Agent not available — load a model first."))
+        self.tabs.addTab(w, "Agent")
