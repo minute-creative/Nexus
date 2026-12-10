@@ -1,3 +1,4 @@
+import os
 from typing import Optional, List, Dict, Any
 from PySide6.QtCore import QThread, Signal
 
@@ -145,12 +146,14 @@ class ModelManager:
         return self._model is not None
 
     def load(self, path: str, n_ctx: int = 4096, n_threads: int = 4,
-             n_gpu_layers: int = 0, use_mmap: bool = True, use_mlock: bool = False):
+             n_gpu_layers: int = 0, n_batch: int = 512,
+             use_mmap: bool = True, use_mlock: bool = False):
         self.unload()
         from llama_cpp import Llama
         self._model = Llama(
             model_path=path,
             n_ctx=n_ctx,
+            n_batch=n_batch,
             n_threads=n_threads,
             n_gpu_layers=n_gpu_layers,
             use_mmap=use_mmap,
@@ -233,6 +236,3 @@ class ModelManager:
             return {"used": used, "total": total, "ratio": used / max(total, 1)}
         except Exception:
             return {"used": 0, "total": self._n_ctx, "ratio": 0.0}
-
-
-import os

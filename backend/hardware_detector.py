@@ -66,35 +66,17 @@ def _ps(script: str, timeout: int = 8) -> str:
 
 
 def _detect_cpu_flags_windows() -> dict:
-    """Read CPU feature flags from registry (accurate, no guessing)."""
+    """Read CPU feature flags via Windows kernel API (accurate, no guessing)."""
     flags = {"avx": False, "avx2": False, "avx512": False, "f16c": False}
     try:
-        import winreg
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                             r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
-        feat, _ = winreg.QueryValueEx(key, "FeatureSet")
-        winreg.CloseKey(key)
-        # FeatureSet is a bitmask but layout varies by CPU; use PowerShell fallback
-    except Exception:
-        pass
-
-    # More reliable: check via PowerShell + environment variable
-    out = _ps(
-        "[Environment]::Is64BitOperatingSystem; "
-        "(Get-CimInstance Win32_Processor).Caption"
-    )
-    # For actual AVX detection, check processor info via ctypes on Windows
-    try:
         import ctypes
-        # IsProcessorFeaturePresent: 17=AVX, 39=AVX2, 44=AVX512F
         k32 = ctypes.windll.kernel32
         flags["avx"] = bool(k32.IsProcessorFeaturePresent(17))
         flags["avx2"] = bool(k32.IsProcessorFeaturePresent(39))
         flags["avx512"] = bool(k32.IsProcessorFeaturePresent(44))
-        flags["f16c"] = flags["avx"]  # F16C is present on all AVX CPUs since Sandy Bridge
+        flags["f16c"] = flags["avx"]
     except Exception:
         pass
-
     return flags
 
 

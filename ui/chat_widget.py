@@ -439,7 +439,22 @@ class MessageBubble(QWidget):
 
     def append_text(self, token: str):
         self._full_text += token
-        self.content.setHtml(_md_to_html(self._full_text))
+        self._pending_render = True
+        if not hasattr(self, '_render_timer'):
+            from PySide6.QtCore import QTimer
+            self._render_timer = QTimer(self)
+            self._render_timer.setInterval(50)
+            self._render_timer.timeout.connect(self._flush_render)
+            self._pending_render = False
+        if not self._render_timer.isActive():
+            self._render_timer.start()
+
+    def _flush_render(self):
+        if hasattr(self, '_pending_render') and self._pending_render:
+            self.content.setHtml(_md_to_html(self._full_text))
+            self._pending_render = False
+        if hasattr(self, '_render_timer'):
+            self._render_timer.stop()
 
     def append_think(self, token: str):
         self._think_text += token

@@ -167,7 +167,7 @@ class MainWindow(QMainWindow):
         self._refresh_model_combo()
         self._sync_picker_models()
 
-    def _sync_picker_models(self):
+    def _scan_model_paths(self) -> list:
         candidates = []
         home = Path.home()
         for root in [home / ".nexus" / "models", home / "Models", Path(".")]:
@@ -178,20 +178,13 @@ class MainWindow(QMainWindow):
             p = Path(cur)
             if p not in candidates:
                 candidates.insert(0, p)
-        self.chat.thinking_bar.set_models([p.stem for p in candidates])
+        return candidates
+
+    def _sync_picker_models(self):
+        self.chat.thinking_bar.set_models([p.stem for p in self._scan_model_paths()])
 
     def _on_picker_model_switch(self, name: str):
-        candidates = []
-        home = Path.home()
-        for root in [home / ".nexus" / "models", home / "Models", Path(".")]:
-            if root.is_dir():
-                candidates.extend(root.glob("*.gguf"))
-        cur = self._sm.get("model.path", "")
-        if cur:
-            p = Path(cur)
-            if p not in candidates:
-                candidates.insert(0, p)
-        match = next((p for p in candidates if p.stem == name), None)
+        match = next((p for p in self._scan_model_paths() if p.stem == name), None)
         if not match:
             return
         path = str(match)
@@ -224,6 +217,7 @@ class MainWindow(QMainWindow):
                           n_ctx=self._sm.get("model.n_ctx", 8192),
                           n_threads=self._sm.get("model.n_threads", 4),
                           n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
+                          n_batch=self._sm.get("model.n_batch", 512),
                           use_mmap=True, use_mlock=False)
             self._sm.set("model.path", path)
             self._update_status()
@@ -233,16 +227,8 @@ class MainWindow(QMainWindow):
     def _refresh_model_combo(self):
         self._model_combo.blockSignals(True)
         self._model_combo.clear()
-        candidates = []
-        home = Path.home()
-        for root in [home / ".nexus" / "models", home / "Models", Path(".")]:
-            if root.is_dir():
-                candidates.extend(root.glob("*.gguf"))
+        candidates = self._scan_model_paths()
         cur = self._sm.get("model.path", "")
-        if cur:
-            p = Path(cur)
-            if p not in candidates:
-                candidates.insert(0, p)
         self._model_combo.addItem("— select model —")
         for p in candidates:
             self._model_combo.addItem(p.stem, str(p))
@@ -439,15 +425,7 @@ class MainWindow(QMainWindow):
                 self, "Load Model?", "Model downloaded. Load it now?",
                 QMessageBox.Yes | QMessageBox.No)
             if reply == QMessageBox.Yes:
-                try:
-                    self._mm.load(new_path,
-                                  n_ctx=self._sm.get("model.n_ctx", 8192),
-                                  n_threads=self._sm.get("model.n_threads", 4),
-                                  n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
-                                  use_mmap=True, use_mlock=False)
-                    self._update_status()
-                except Exception as e:
-                    QMessageBox.warning(self, "Load Failed", str(e))
+                self._load_model_with_autotune(new_path)
 
     def _on_accent_changed(self, color: str):
         self.setStyleSheet(stylesheet(color))

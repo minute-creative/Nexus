@@ -115,9 +115,13 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     ram_for_ctx = max(0, ram_mb - file_size_mb - 2048)
     max_ctx_by_ram = int(ram_for_ctx / max(kv_per_token_mb, 0.001)) if kv_per_token_mb > 0 else 8192
 
-    # Don't exceed model's trained context limit
-    target_ctx = min(model_ctx_limit, max_ctx_by_ram)
-    result.n_ctx = _snap_ctx(max(2048, target_ctx))
+    # Don't exceed model's trained context limit or RAM budget
+    target_ctx = min(model_ctx_limit, max(2048, max_ctx_by_ram))
+    snapped = _snap_ctx(target_ctx)
+    # Don't snap above what RAM actually allows
+    if snapped > max_ctx_by_ram and target_ctx < snapped:
+        snapped = _snap_ctx(target_ctx >> 1) if target_ctx > 2048 else 2048
+    result.n_ctx = max(2048, snapped)
     result.explanation.append(
         f"Context: {result.n_ctx} tokens "
         f"(model max: {model_ctx_limit}, RAM allows: ~{max_ctx_by_ram})"
