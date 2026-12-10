@@ -1,12 +1,12 @@
-"""Local Whisper transcription via faster-whisper (runs on CPU, no cloud)."""
-import os
+"""Local Whisper transcription via faster-whisper (bundled in .exe, no separate install)."""
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
 SUPPORTED_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".webm", ".flac", ".aac", ".opus", ".wma"}
 
-# Whisper model size: tiny is fast (~30s), base is more accurate (~60s)
+# Models stored in ~/.nexus/whisper_models/ — downloaded once on first use (~75 MB for tiny)
+_MODEL_DIR = Path.home() / ".nexus" / "whisper_models"
 _DEFAULT_MODEL = "tiny"
 _model_cache = {}
 
@@ -14,20 +14,20 @@ _model_cache = {}
 def _get_model(size: str = _DEFAULT_MODEL):
     if size not in _model_cache:
         from faster_whisper import WhisperModel
-        _model_cache[size] = WhisperModel(size, device="cpu", compute_type="int8")
+        _MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        _model_cache[size] = WhisperModel(
+            size,
+            device="cpu",
+            compute_type="int8",
+            download_root=str(_MODEL_DIR),
+        )
     return _model_cache[size]
 
 
-def transcribe(audio_path: str, model_size: str = _DEFAULT_MODEL) -> str:
-    model = _get_model(model_size)
-    segments, _ = model.transcribe(audio_path, beam_size=5)
-    return " ".join(seg.text.strip() for seg in segments).strip()
-
-
 class TranscribeWorker(QThread):
-    finished = Signal(str)   # transcribed text
+    finished = Signal(str)
     error = Signal(str)
-    progress = Signal(str)   # status updates
+    progress = Signal(str)
 
     def __init__(self, path: str, model_size: str = _DEFAULT_MODEL):
         super().__init__()
@@ -36,16 +36,17 @@ class TranscribeWorker(QThread):
 
     def run(self):
         try:
-            self.progress.emit("Loading Whisper model…")
+            first_run = not any((_MODEL_DIR / self._model_size).glob("*.bin")
+                                 if (_MODEL_DIR / self._model_size).exists() else [])
+            if first_run:
+                self.progress.emit("Downloading Whisper model (~75 MB, one time)…")
+            else:
+                self.progress.emit("Loading Whisper…")
+
             model = _get_model(self._model_size)
             self.progress.emit(f"Transcribing {Path(self._path).name}…")
-            segments, info = model.transcribe(self._path, beam_size=5)
+            segments, _ = model.transcribe(self._path, beam_size=5)
             text = " ".join(seg.text.strip() for seg in segments).strip()
             self.finished.emit(text)
-        except ImportError:
-            self.error.emit(
-                "faster-whisper not installed.\n"
-                "Run: pip install faster-whisper"
-            )
         except Exception as e:
             self.error.emit(str(e))

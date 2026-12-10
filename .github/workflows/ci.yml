@@ -57,15 +57,20 @@ jobs:
           echo "VERSION=$version" > version.txt
         shell: pwsh
 
-      - name: Install dependencies
+      - name: Install core dependencies
         run: |
-          pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright pyinstaller huggingface-hub
+          pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright huggingface-hub pyinstaller
         shell: cmd
 
       - name: Install llama-cpp-python (CPU, no Vulkan in CI)
         run: pip install llama-cpp-python --no-cache-dir
         shell: cmd
         continue-on-error: true
+
+      - name: Install audio / transcription dependencies
+        run: |
+          pip install faster-whisper sounddevice soundfile
+        shell: cmd
 
       - name: Install Playwright Chromium
         run: python -m playwright install chromium
@@ -80,8 +85,25 @@ jobs:
             --hidden-import PySide6.QtGui ^
             --hidden-import fastapi ^
             --hidden-import uvicorn ^
+            --hidden-import uvicorn.logging ^
+            --hidden-import uvicorn.loops ^
+            --hidden-import uvicorn.loops.auto ^
+            --hidden-import uvicorn.protocols ^
+            --hidden-import uvicorn.protocols.http ^
+            --hidden-import uvicorn.protocols.http.auto ^
+            --hidden-import uvicorn.lifespan ^
+            --hidden-import uvicorn.lifespan.on ^
             --hidden-import huggingface_hub ^
+            --hidden-import faster_whisper ^
+            --hidden-import ctranslate2 ^
+            --hidden-import tokenizers ^
+            --hidden-import sounddevice ^
+            --hidden-import soundfile ^
             --collect-all PySide6 ^
+            --collect-all faster_whisper ^
+            --collect-all ctranslate2 ^
+            --collect-all sounddevice ^
+            --collect-all soundfile ^
             main.py
         shell: cmd
 
@@ -137,9 +159,14 @@ jobs:
             ### What's in this build
             ${{ github.event.head_commit.message }}
 
-            ### Download
-            - **Nexus.exe** — Windows 64-bit, no install needed
-            - Run it, go to Settings → Model, browse to your `.gguf` file
+            ### Download & run
+            - **Nexus.exe** — Windows 64-bit, no install needed, just double-click
+            - Go to Settings → Model, browse to your `.gguf` file and load it
+
+            ### Voice transcription
+            - Drop any audio file (.mp3 .wav .m4a .ogg .webm etc.) onto the chat input
+            - On first use, the app downloads the Whisper tiny model (~75 MB) to `~/.nexus/whisper_models/`
+            - All subsequent transcriptions work offline
 
             > ⚠️ This build uses CPU-only inference. For Intel Xe GPU support, clone the repo and run `setup.bat` locally.
           files: dist/Nexus.exe
