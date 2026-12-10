@@ -541,31 +541,93 @@ class SettingsDialog(QDialog):
             self._set_accent(color.name())
 
     def _build_system_tab(self):
+        from PySide6.QtWidgets import QScrollArea
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("border:none")
         w = QWidget()
         layout = QVBoxLayout(w)
         layout.setSpacing(12)
         layout.setContentsMargins(16, 16, 16, 16)
 
-        # Hardware info
-        hw_grp = QGroupBox("Hardware Info")
+        # ── Hardware detection ────────────────────────────────────────────
+        hw_grp = QGroupBox("Detected Hardware")
         hw_layout = QVBoxLayout(hw_grp)
         self.hw_text = QTextBrowser()
-        self.hw_text.setMaximumHeight(130)
+        self.hw_text.setMaximumHeight(160)
+        self.hw_text.setStyleSheet("font-family:Consolas,monospace;font-size:12px")
         hw_layout.addWidget(self.hw_text)
-        self._refresh_hw_info()
+
+        btn_rescan = QPushButton("🔄 Rescan Hardware")
+        btn_rescan.clicked.connect(self._refresh_hw_info)
+        hw_layout.addWidget(btn_rescan)
         layout.addWidget(hw_grp)
 
-        # Auto-configure
-        btn_auto = QPushButton("⚡ Auto-Configure for My Machine")
+        # ── GPU / Backend settings ────────────────────────────────────────
+        gpu_grp = QGroupBox("GPU & Backend")
+        gl = QFormLayout(gpu_grp)
+
+        self.backend_combo = QComboBox()
+        self.backend_combo.addItems(["CPU Only", "Vulkan (Intel/AMD/NVIDIA)", "CUDA (NVIDIA)"])
+        backend = self._sm.get("model.backend", "cpu")
+        backend_map = {"cpu": 0, "vulkan": 1, "cuda": 2}
+        self.backend_combo.setCurrentIndex(backend_map.get(backend, 0))
+        self.backend_combo.currentIndexChanged.connect(self._on_backend_changed)
+        gl.addRow("Backend:", self.backend_combo)
+
+        self.gpu_select_combo = QComboBox()
+        self.gpu_select_combo.addItem("Auto-detect best GPU")
+        gl.addRow("GPU:", self.gpu_select_combo)
+
+        self.gpu_layers_spin = QSpinBox()
+        self.gpu_layers_spin.setRange(0, 200)
+        self.gpu_layers_spin.setValue(self._sm.get("model.n_gpu_layers", 0))
+        self.gpu_layers_spin.setToolTip("Number of model layers to offload to GPU. 0 = CPU only, -1 = all layers")
+        gl.addRow("GPU Layers:", self.gpu_layers_spin)
+
+        self.auto_gpu_check = QCheckBox("Auto-calculate GPU layers based on VRAM")
+        self.auto_gpu_check.setChecked(self._sm.get("model.auto_gpu_layers", True))
+        self.auto_gpu_check.toggled.connect(lambda c: self.gpu_layers_spin.setEnabled(not c))
+        self.gpu_layers_spin.setEnabled(not self.auto_gpu_check.isChecked())
+        gl.addRow(self.auto_gpu_check)
+
+        layout.addWidget(gpu_grp)
+
+        # ── CPU settings ──────────────────────────────────────────────────
+        cpu_grp = QGroupBox("CPU Settings")
+        cl = QFormLayout(cpu_grp)
+
+        self.sys_threads_spin = QSpinBox()
+        self.sys_threads_spin.setRange(1, 64)
+        self.sys_threads_spin.setValue(self._sm.get("model.n_threads", 4))
+        self.sys_threads_spin.setToolTip("Number of CPU threads for inference")
+        cl.addRow("Threads:", self.sys_threads_spin)
+
+        self.auto_threads_check = QCheckBox("Auto-detect optimal thread count")
+        self.auto_threads_check.setChecked(self._sm.get("model.auto_threads", True))
+        self.auto_threads_check.toggled.connect(lambda c: self.sys_threads_spin.setEnabled(not c))
+        self.sys_threads_spin.setEnabled(not self.auto_threads_check.isChecked())
+        cl.addRow(self.auto_threads_check)
+
+        layout.addWidget(cpu_grp)
+
+        # ── Auto-configure ────────────────────────────────────────────────
+        btn_auto = QPushButton("⚡ Auto-Configure Everything for My Machine")
         btn_auto.setProperty("class", "primary")
+        btn_auto.setFixedHeight(40)
         btn_auto.clicked.connect(self._auto_configure)
         layout.addWidget(btn_auto)
 
         self.auto_status = QLabel("")
         self.auto_status.setStyleSheet("color: #22c55e; font-size: 12px;")
+        self.auto_status.setWordWrap(True)
         layout.addWidget(self.auto_status)
 
-        # KV cache
+        btn_save_hw = QPushButton("Save Hardware Settings")
+        btn_save_hw.clicked.connect(self._save_hw_settings)
+        layout.addWidget(btn_save_hw)
+
+        # ── KV cache ─────────────────────────────────────────────────────
         kv_grp = QGroupBox("KV Cache (SSD)")
         kv_layout = QHBoxLayout(kv_grp)
         self.kv_size_label = QLabel()
@@ -578,45 +640,96 @@ class SettingsDialog(QDialog):
         layout.addWidget(kv_grp)
 
         layout.addStretch()
-        self.tabs.addTab(w, "System")
+        scroll.setWidget(w)
+        self.tabs.addTab(scroll, "Hardware")
+
+        self._refresh_hw_info()
+
+    def _on_backend_changed(self, idx: int):
+        backend_names = {0: "cpu", 1: "vulkan", 2: "cuda"}
+        backend = backend_names.get(idx, "cpu")
+        self.gpu_layers_spin.setEnabled(backend != "cpu" and not self.auto_gpu_check.isChecked())
+        self.gpu_select_combo.setEnabled(backend != "cpu")
+        self.auto_gpu_check.setEnabled(backend != "cpu")
+
+    def _save_hw_settings(self):
+        backend_names = {0: "cpu", 1: "vulkan", 2: "cuda"}
+        self._sm.set("model.backend", backend_names.get(self.backend_combo.currentIndex(), "cpu"))
+        self._sm.set("model.n_gpu_layers", self.gpu_layers_spin.value())
+        self._sm.set("model.n_threads", self.sys_threads_spin.value())
+        self._sm.set("model.auto_gpu_layers", self.auto_gpu_check.isChecked())
+        self._sm.set("model.auto_threads", self.auto_threads_check.isChecked())
+        # Sync to Model tab spinners
+        self.gpu_spin.setValue(self.gpu_layers_spin.value())
+        self.threads_spin.setValue(self.sys_threads_spin.value())
+        self.auto_status.setText("✓ Hardware settings saved")
+        self.auto_status.setStyleSheet("color: #22c55e; font-size: 12px;")
 
     def _refresh_hw_info(self):
-        from backend.machine_detector import detect_machine
+        from backend.hardware_detector import detect_system, system_summary
         try:
-            m = detect_machine()
-            info = (
-                f"RAM: {m['ram_gb']} GB\n"
-                f"CPU cores: {m['cpu_cores']} physical / {m['cpu_threads']} logical\n"
-                f"GPU: {m['gpu_name']}\n"
-                f"GPU VRAM: {m['gpu_vram_gb']} GB\n"
-                f"Intel Xe detected: {m['is_intel_xe']}"
-            )
+            self._hw_info = detect_system()
+            self.hw_text.setPlainText(system_summary(self._hw_info))
+
+            # Populate GPU dropdown
+            self.gpu_select_combo.clear()
+            self.gpu_select_combo.addItem("Auto-detect best GPU")
+            for i, gpu in enumerate(self._hw_info.gpus):
+                tag = " ★" if i == self._hw_info.recommended_gpu_index else ""
+                self.gpu_select_combo.addItem(f"{gpu.name} ({gpu.vendor}, {gpu.vram_mb}MB){tag}")
+
+            # Auto-select recommended backend
+            rec = self._hw_info.recommended_backend
+            if rec == "cuda":
+                self.backend_combo.setCurrentIndex(2)
+            elif rec == "vulkan":
+                self.backend_combo.setCurrentIndex(1)
+            else:
+                self.backend_combo.setCurrentIndex(0)
+
         except Exception as e:
-            info = f"Detection failed: {e}"
-        self.hw_text.setPlainText(info)
+            self.hw_text.setPlainText(f"Detection failed: {e}")
 
     def _auto_configure(self):
-        from backend.machine_detector import detect_machine, read_gguf_meta, auto_configure
+        from backend.hardware_detector import detect_system
+        from backend.auto_tuner import auto_tune, format_tune_result
+
         path = self.model_path_edit.text().strip()
-        if not path:
-            self.auto_status.setText("No model path set — browse to a .gguf file first.")
-            self.auto_status.setStyleSheet("color: #f59e0b; font-size: 12px;")
-            return
+        model_name = ""
+        if path:
+            from pathlib import Path
+            model_name = Path(path).stem
+
         try:
-            machine = detect_machine()
-            meta = read_gguf_meta(path)
-            cfg = auto_configure(machine, meta)
-            self.ctx_spin.setValue(cfg["n_ctx"])
-            self.threads_spin.setValue(cfg["n_threads"])
-            self.gpu_spin.setValue(cfg["n_gpu_layers"])
-            mode_idx = 1 if cfg["use_mmap"] else 0
-            self.memory_combo.setCurrentIndex(mode_idx)
-            self._sm.set("model.n_ctx", cfg["n_ctx"])
-            self._sm.set("model.n_threads", cfg["n_threads"])
-            self._sm.set("model.n_gpu_layers", cfg["n_gpu_layers"])
+            hw = detect_system()
+            result = auto_tune(hw, model_name)
+
+            # Apply to UI
+            self.sys_threads_spin.setValue(result.n_threads)
+            self.threads_spin.setValue(result.n_threads)
+            self.gpu_layers_spin.setValue(result.n_gpu_layers)
+            self.gpu_spin.setValue(result.n_gpu_layers)
+            self.ctx_spin.setValue(result.n_ctx)
+
+            backend_map = {"cpu": 0, "vulkan": 1, "cuda": 2}
+            self.backend_combo.setCurrentIndex(backend_map.get(result.backend, 0))
+
+            # Save
+            self._sm.set("model.n_ctx", result.n_ctx)
+            self._sm.set("model.n_threads", result.n_threads)
+            self._sm.set("model.n_gpu_layers", result.n_gpu_layers)
+            self._sm.set("model.backend", result.backend)
+            self._sm.set("model.auto_gpu_layers", True)
+            self._sm.set("model.auto_threads", True)
             self._sm.set("auto_configured", True)
+
+            explanation = "\n".join(result.explanation) if result.explanation else ""
             self.auto_status.setText(
-                f"✓ Configured: {cfg['n_ctx']} ctx, {cfg['n_threads']} threads, {cfg['n_gpu_layers']} GPU layers"
+                f"✓ Auto-configured:\n"
+                f"  Backend: {result.backend.upper()}"
+                f"{' (' + result.gpu_name + ')' if result.gpu_name else ''}\n"
+                f"  GPU layers: {result.n_gpu_layers} · Threads: {result.n_threads} · Context: {result.n_ctx}\n"
+                f"{explanation}"
             )
             self.auto_status.setStyleSheet("color: #22c55e; font-size: 12px;")
         except Exception as e:

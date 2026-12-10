@@ -30,13 +30,27 @@ jobs:
       - name: Check non-GUI modules import cleanly
         run: |
           python -c "from config.settings_manager import SettingsManager, MCP_PRESETS; print('settings_manager OK')"
-          python -c "from backend.machine_detector import detect_machine, read_gguf_meta, auto_configure; print('machine_detector OK')"
+          python -c "from backend.hardware_detector import detect_system; print('hardware_detector OK')"
+          python -c "from backend.auto_tuner import auto_tune; print('auto_tuner OK')"
           python -c "import backend.api_server; print('api_server OK')"
           python -c "import backend.context_manager; print('context_manager OK')"
 
   build-windows:
-    name: Windows Build (PyInstaller)
+    name: Windows Build (${{ matrix.variant }})
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: CPU
+            exe_name: Nexus-CPU
+            llama_install: "pip install llama-cpp-python --no-cache-dir"
+          - variant: Vulkan
+            exe_name: Nexus-Vulkan
+            llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan"
+          - variant: CUDA
+            exe_name: Nexus-CUDA
+            llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124"
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -54,7 +68,6 @@ jobs:
           $date = Get-Date -Format "yyyy.MM.dd"
           $version = "$date-$sha"
           echo "version=$version" >> $env:GITHUB_OUTPUT
-          echo "VERSION=$version" > version.txt
         shell: pwsh
 
       - name: Install core dependencies
@@ -62,8 +75,8 @@ jobs:
           pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright huggingface-hub pyinstaller
         shell: cmd
 
-      - name: Install llama-cpp-python (CPU, no Vulkan in CI)
-        run: pip install llama-cpp-python --no-cache-dir
+      - name: Install llama-cpp-python (${{ matrix.variant }})
+        run: ${{ matrix.llama_install }}
         shell: cmd
         continue-on-error: true
 
@@ -79,7 +92,7 @@ jobs:
       - name: Build with PyInstaller
         run: |
           pyinstaller --onefile --windowed ^
-            --name Nexus ^
+            --name ${{ matrix.exe_name }} ^
             --hidden-import PySide6.QtCore ^
             --hidden-import PySide6.QtWidgets ^
             --hidden-import PySide6.QtGui ^
@@ -109,9 +122,9 @@ jobs:
 
       - name: Verify exe exists
         run: |
-          if exist dist\Nexus.exe (
-            echo BUILD SUCCESS
-            dir dist\Nexus.exe
+          if exist dist\${{ matrix.exe_name }}.exe (
+            echo BUILD SUCCESS - ${{ matrix.variant }}
+            dir dist\${{ matrix.exe_name }}.exe
           ) else (
             echo BUILD FAILED - exe not found
             exit /b 1
@@ -121,8 +134,8 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Nexus-Windows
-          path: dist/Nexus.exe
+          name: ${{ matrix.exe_name }}
+          path: dist/${{ matrix.exe_name }}.exe
           retention-days: 30
 
   release:
@@ -135,11 +148,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download exe artifact
+      - name: Download all exe artifacts
         uses: actions/download-artifact@v4
         with:
-          name: Nexus-Windows
           path: dist/
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -la dist/
 
       - name: Get short SHA
         id: sha
@@ -159,15 +175,32 @@ jobs:
             ### What's in this build
             ${{ github.event.head_commit.message }}
 
-            ### Download & run
-            - **Nexus.exe** — Windows 64-bit, no install needed, just double-click
-            - Go to Settings → Model, browse to your `.gguf` file and load it
+            ---
+
+            ### Which file should I download?
+
+            | Your GPU | Download | Notes |
+            |---|---|---|
+            | **Intel** (Iris Xe, UHD, Arc) | `Nexus-Vulkan.exe` | Best for Intel integrated & discrete GPUs |
+            | **AMD** (Radeon, iGPU) | `Nexus-Vulkan.exe` | Vulkan works on all AMD GPUs |
+            | **NVIDIA** (GeForce, RTX) | `Nexus-CUDA.exe` | Fastest for NVIDIA GPUs |
+            | **No GPU / unsure** | `Nexus-CPU.exe` | Works everywhere, CPU-only inference |
+
+            > The app auto-detects your hardware and configures GPU layers, threads, and context size automatically.
+            > You can also manually tune these in **Settings → Hardware**.
+
+            ### Getting started
+            1. Download the right `.exe` for your GPU (see table above)
+            2. Double-click to run — no install needed
+            3. Go to **Settings → Model**, browse to your `.gguf` file and load it
+            4. Or use the **Download** tab to get a model from Hugging Face
 
             ### Voice transcription
-            - Drop any audio file (.mp3 .wav .m4a .ogg .webm etc.) onto the chat input
-            - On first use, the app downloads the Whisper tiny model (~75 MB) to `~/.nexus/whisper_models/`
-            - All subsequent transcriptions work offline
-
-            > ⚠️ This build uses CPU-only inference. For Intel Xe GPU support, clone the repo and run `setup.bat` locally.
-          files: dist/Nexus.exe
+            - Drop any audio file onto the chat input, or click the mic button
+            - First use downloads Whisper tiny model (~75 MB)
+            - All subsequent transcriptions work fully offline
+          files: |
+            dist/Nexus-CPU.exe
+            dist/Nexus-Vulkan.exe
+            dist/Nexus-CUDA.exe
           make_latest: true
