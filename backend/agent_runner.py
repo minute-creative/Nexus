@@ -127,9 +127,10 @@ class AgentRunner:
             augmented.insert(0, sys_injection)
 
         # Collect full response
+        gen = self._sm.get("generation", {}) if self._sm else {}
         full_text = ""
         try:
-            for chunk in self._mm.stream(augmented, {}):
+            for chunk in self._mm.stream(augmented, gen):
                 full_text += chunk
         except Exception as exc:
             return {"text": f"[Model error: {exc}]", "tool_calls": []}

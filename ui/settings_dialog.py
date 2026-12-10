@@ -140,7 +140,7 @@ class SettingsDialog(QDialog):
 
     def __init__(self, model_manager, settings_manager, context_manager, parent=None,
                  memory_vault=None, sync_manager=None, doc_indexer=None,
-                 agent_runner=None, auto_manager=None):
+                 rag_engine=None, agent_runner=None, auto_manager=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setMinimumSize(700, 540)
@@ -150,6 +150,7 @@ class SettingsDialog(QDialog):
         self._memory_vault = memory_vault
         self._sync_manager = sync_manager
         self._doc_indexer = doc_indexer
+        self._rag_engine = rag_engine
         self._agent_runner = agent_runner
         self._auto_manager = auto_manager
         self._setup_ui()
@@ -829,8 +830,11 @@ class SettingsDialog(QDialog):
         lyt = QVBoxLayout(wrapper)
         lyt.setContentsMargins(0, 0, 0, 0)
         if self._doc_indexer:
-            from backend.rag_engine import RAGEngine
-            rag = RAGEngine(self._doc_indexer)
+            if self._rag_engine is not None:
+                rag = self._rag_engine
+            else:
+                from backend.rag_engine import RAGEngine
+                rag = RAGEngine(self._doc_indexer)
             splitter = QSplitter(Qt.Orientation.Horizontal)
             splitter.addWidget(IndexSettingsPanel(self._doc_indexer))
             self._file_chat = FileChatWidget(rag)

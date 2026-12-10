@@ -323,8 +323,11 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._close_current_chat)
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._open_download)
-        QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(self._start_screen_capture)
-        QShortcut(QKeySequence("Ctrl+Space"), self).activated.connect(self._quick_bar.show_at_center)
+        # _screen_capture and _quick_bar created after _setup_shortcuts; use lambdas with hasattr guards
+        QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(
+            lambda: self._screen_capture.start() if hasattr(self, '_screen_capture') else None)
+        QShortcut(QKeySequence("Ctrl+Space"), self).activated.connect(
+            lambda: self._quick_bar.show_at_center() if hasattr(self, '_quick_bar') else None)
 
     # ── Status / model ────────────────────────────────────────────────────────
 
@@ -334,12 +337,14 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"Model: {name}")
             self.sidebar.set_model_label(f"● {name}")
             self.chat.thinking_bar.set_model(name)
-            self._tray.set_status(f"Model: {name}")
+            if hasattr(self, '_tray'):
+                self._tray.set_status(f"Model: {name}")
         else:
             self.status.showMessage("No model loaded — press ↓ to download or ⚙ to configure")
             self.sidebar.set_model_label("No model loaded")
             self.chat.thinking_bar.set_model("")
-            self._tray.set_status("No model loaded")
+            if hasattr(self, '_tray'):
+                self._tray.set_status("No model loaded")
         self._refresh_model_combo()
         self._sync_picker_models()
 
@@ -606,6 +611,7 @@ class MainWindow(QMainWindow):
             memory_vault=self._memory_vault,
             sync_manager=self._sync_manager,
             doc_indexer=self._doc_indexer,
+            rag_engine=self._rag_engine,
             agent_runner=self._agent_runner,
             auto_manager=self._auto_mgr,
         )
@@ -640,6 +646,7 @@ class MainWindow(QMainWindow):
             memory_vault=self._memory_vault,
             sync_manager=self._sync_manager,
             doc_indexer=self._doc_indexer,
+            rag_engine=self._rag_engine,
             agent_runner=self._agent_runner,
             auto_manager=self._auto_mgr,
         )

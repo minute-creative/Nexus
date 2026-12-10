@@ -372,19 +372,6 @@ class MessageBubble(QWidget):
         self._think_text = ""
         self._setup_ui()
 
-    def set_memory_vault(self, vault):
-        """Inject MemoryVault so chat can read memories before each send."""
-        self._memory_vault = vault
-
-    def set_rag_engine(self, rag_engine):
-        """Inject RAGEngine for document-aware context injection."""
-        self._rag_engine = rag_engine
-
-    def send_message(self, text: str):
-        """Programmatically submit a user message (used by quick-bar, quick-actions)."""
-        self.input.setPlainText(text)
-        self._send()
-
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -626,6 +613,19 @@ class ChatWidget(QWidget):
         self._memory_vault = None
         self._rag_engine = None
         self._setup_ui()
+
+    def set_memory_vault(self, vault):
+        """Inject MemoryVault so chat can read memories before each send."""
+        self._memory_vault = vault
+
+    def set_rag_engine(self, rag_engine):
+        """Inject RAGEngine for document-aware context injection."""
+        self._rag_engine = rag_engine
+
+    def send_message(self, text: str):
+        """Programmatically submit a user message (used by quick-bar, quick-actions)."""
+        self.input.setPlainText(text)
+        self._send()
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)

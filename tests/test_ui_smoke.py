@@ -272,7 +272,7 @@ class TestSettingsDialog:
         from ui.settings_dialog import SettingsDialog
         mm, sm, cm, _ = _mock_managers()
         dlg = SettingsDialog(mm, sm, cm)
-        assert dlg.tabs.count() == 5  # Model, API, MCP, Appearance, Hardware
+        assert dlg.tabs.count() >= 5  # Model, API, MCP, Appearance, Hardware + Phase 3-5 tabs
 
     def test_has_hardware_tab(self):
         from ui.settings_dialog import SettingsDialog

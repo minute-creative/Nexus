@@ -148,12 +148,6 @@ class AutomationManager:
         vars_ = variables or {}
         for step in wf.steps:
             if step.kind == "tool":
-                args = {
-                    k: v.replace("{{" + k + "}}", vars_.get(k, str(v)))
-                       if isinstance(v, str) else v
-                    for k, v in step.args_template.items()
-                }
-                # Substitute all variables
                 resolved = {}
                 for k, v in step.args_template.items():
                     if isinstance(v, str):
