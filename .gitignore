@@ -11,3 +11,4 @@ build/
 .env
 venv/
 .venv/
+!nexus.spec

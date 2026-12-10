@@ -1,42 +1,58 @@
 @echo off
-echo === Building Nexus .exe ===
+setlocal EnableDelayedExpansion
 
-pip install pyinstaller
+echo ============================================================
+echo   Nexus Build Script
+echo   Builds: PyInstaller bundle + Inno Setup installer
+echo ============================================================
+echo.
+
+:: ── 1. Install / upgrade build deps ──────────────────────────
+echo [1/4] Installing Python dependencies...
+pip install --upgrade pyinstaller pillow sentence-transformers pypdf python-docx
+if errorlevel 1 ( echo ERROR: pip install failed & pause & exit /b 1 )
+
 pip install -r requirements.txt
+if errorlevel 1 ( echo ERROR: requirements install failed & pause & exit /b 1 )
 
-pyinstaller --onefile --windowed ^
-  --name Nexus ^
-  --icon ui\assets\icon.ico ^
-  --add-data "ui;ui" ^
-  --hidden-import PySide6.QtCore ^
-  --hidden-import PySide6.QtWidgets ^
-  --hidden-import PySide6.QtGui ^
-  --hidden-import llama_cpp ^
-  --hidden-import fastapi ^
-  --hidden-import uvicorn ^
-  --hidden-import uvicorn.logging ^
-  --hidden-import uvicorn.loops ^
-  --hidden-import uvicorn.loops.auto ^
-  --hidden-import uvicorn.protocols ^
-  --hidden-import uvicorn.protocols.http ^
-  --hidden-import uvicorn.protocols.http.auto ^
-  --hidden-import uvicorn.lifespan ^
-  --hidden-import uvicorn.lifespan.on ^
-  --hidden-import mcp ^
-  --hidden-import playwright ^
-  --hidden-import faster_whisper ^
-  --hidden-import ctranslate2 ^
-  --hidden-import tokenizers ^
-  --hidden-import huggingface_hub ^
-  --hidden-import sounddevice ^
-  --hidden-import soundfile ^
-  --hidden-import scipy ^
-  --collect-all faster_whisper ^
-  --collect-all ctranslate2 ^
-  --collect-all sounddevice ^
-  --collect-all soundfile ^
-  main.py
+:: ── 2. Regenerate icon (optional, needs display) ─────────────
+:: python ui\app_icon.py
+:: Falls back to existing ui\assets\icon.ico if the above is skipped
+
+:: ── 3. PyInstaller – one-folder bundle ───────────────────────
+echo.
+echo [2/4] Running PyInstaller (nexus.spec)...
+pyinstaller nexus.spec --noconfirm --clean
+if errorlevel 1 ( echo ERROR: PyInstaller failed & pause & exit /b 1 )
 
 echo.
-echo === Build complete: dist\Nexus.exe ===
+echo [3/4] PyInstaller bundle ready: dist\Nexus\
+
+:: ── 4. Inno Setup installer ──────────────────────────────────
+echo.
+echo [4/4] Building installer with Inno Setup...
+
+:: Try default install paths
+set ISCC=
+if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe"      set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+
+if "!ISCC!"=="" (
+    echo WARNING: Inno Setup 6 not found. Skipping installer creation.
+    echo   Download from: https://jrsoftware.org/isinfo.php
+    echo   Then re-run this script or run manually:
+    echo     iscc installer\nexus_setup.iss
+) else (
+    "!ISCC!" installer\nexus_setup.iss
+    if errorlevel 1 ( echo ERROR: Inno Setup failed & pause & exit /b 1 )
+    echo.
+    echo Installer ready: dist\Nexus-1.0.0-Setup.exe
+)
+
+echo.
+echo ============================================================
+echo   BUILD COMPLETE
+echo   Bundle  : dist\Nexus\Nexus.exe
+echo   Installer: dist\Nexus-1.0.0-Setup.exe  (if Inno Setup found)
+echo ============================================================
 pause
