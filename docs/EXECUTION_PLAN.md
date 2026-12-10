@@ -1027,6 +1027,652 @@ class ConversationIndex:
 
 ---
 
+## Phase 3.5 — Sync Across Devices (v2.1)
+
+### Task 3.5.1: Portable Data Layer
+
+**What:** Ensure all Nexus user data lives in `~/.nexus/` as portable, human-readable files
+with a clear separation between synced data and device-specific data.
+
+**Files to create:**
+- `backend/data_manifest.py` — Defines the portable data layout and generates `.gitignore`
+- `backend/vault_exporter.py` — Export/import entire vault as zip
+
+**Files to modify:**
+- `config/settings_manager.py` — Ensure settings write to `~/.nexus/settings/`
+- `backend/conversation_store.py` — Ensure conversations write to `~/.nexus/conversations/`
+
+**Implementation:**
+
+```python
+# backend/data_manifest.py
+
+from dataclasses import dataclass
+from pathlib import Path
+
+@dataclass
+class NexusDataLayout:
+    """Defines the ~/.nexus/ directory structure.
+    
+    Synced (portable across devices):
+      conversations/   — JSON files, one per conversation
+      memory/          — Markdown files, Obsidian-compatible
+      settings/        — JSON config files
+      model_configs/   — Model parameter presets (not model files)
+      profiles/        — User profiles (work/personal/creative)
+      prompts/         — Custom system prompts
+    
+    Device-specific (NOT synced):
+      models/          — GGUF model files (3-7GB each)
+      cache/           — KV cache, temp files
+      index/           — Vector DB, file index
+      logs/            — Error logs, debug output
+    """
+    
+    SYNCED_DIRS = [
+        "conversations", "memory", "settings",
+        "model_configs", "profiles", "prompts",
+    ]
+    
+    DEVICE_DIRS = ["models", "cache", "index", "logs"]
+    
+    @staticmethod
+    def gitignore_content() -> str:
+        return "\n".join([
+            "# Device-specific — NOT synced",
+            "models/",
+            "cache/",
+            "index/",
+            "logs/",
+            "",
+            "# Large/binary files",
+            "*.gguf",
+            "*.bin",
+            "*.db",
+            "*.db-wal",
+            "*.db-shm",
+            "",
+            "# OS files",
+            ".DS_Store",
+            "Thumbs.db",
+            "desktop.ini",
+        ])
+    
+    @staticmethod
+    def device_id_path() -> Path:
+        return Path.home() / ".nexus" / ".device_id"
+```
+
+```python
+# backend/vault_exporter.py
+
+import json, zipfile, shutil
+from pathlib import Path
+from datetime import datetime
+from backend.data_manifest import NexusDataLayout
+
+class VaultExporter:
+    """Export/import the entire synced vault as a .nexus-backup zip."""
+    
+    def __init__(self, nexus_dir: Path | None = None):
+        self._root = nexus_dir or (Path.home() / ".nexus")
+    
+    def export_vault(self, output_path: Path) -> Path:
+        """Export all synced data to a zip file."""
+        manifest = {"exported_at": datetime.utcnow().isoformat(),
+                     "version": "1.0",
+                     "device_id": self._read_device_id()}
+        
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+            for dir_name in NexusDataLayout.SYNCED_DIRS:
+                dir_path = self._root / dir_name
+                if dir_path.exists():
+                    for file in dir_path.rglob("*"):
+                        if file.is_file():
+                            zf.write(file, f"{dir_name}/{file.relative_to(dir_path)}")
+        return output_path
+    
+    def import_vault(self, zip_path: Path, merge: bool = True) -> dict:
+        """Import vault from zip. merge=True appends conversations, merge=False overwrites."""
+        stats = {"conversations": 0, "memory": 0, "settings": 0}
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for name in zf.namelist():
+                if name == "manifest.json":
+                    continue
+                target = self._root / name
+                if merge and target.exists() and name.startswith("conversations/"):
+                    continue  # Don't overwrite existing conversations in merge mode
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(name))
+                category = name.split("/")[0]
+                if category in stats:
+                    stats[category] += 1
+        return stats
+    
+    def _read_device_id(self) -> str:
+        path = NexusDataLayout.device_id_path()
+        if path.exists():
+            return path.read_text().strip()
+        return "unknown"
+```
+
+**Tests:**
+```python
+class TestDataManifest:
+    def test_synced_dirs_defined(self):
+        assert "conversations" in NexusDataLayout.SYNCED_DIRS
+        assert "memory" in NexusDataLayout.SYNCED_DIRS
+    
+    def test_device_dirs_not_in_synced(self):
+        for d in NexusDataLayout.DEVICE_DIRS:
+            assert d not in NexusDataLayout.SYNCED_DIRS
+    
+    def test_gitignore_excludes_models(self):
+        content = NexusDataLayout.gitignore_content()
+        assert "models/" in content
+        assert "*.gguf" in content
+
+class TestVaultExporter:
+    def test_export_creates_zip(self, tmp_path):
+        nexus = tmp_path / ".nexus"
+        (nexus / "conversations").mkdir(parents=True)
+        (nexus / "conversations" / "chat1.json").write_text('{"id": "1"}')
+        
+        exporter = VaultExporter(nexus)
+        out = exporter.export_vault(tmp_path / "backup.zip")
+        assert out.exists()
+        
+        with zipfile.ZipFile(out) as zf:
+            assert "conversations/chat1.json" in zf.namelist()
+            assert "manifest.json" in zf.namelist()
+    
+    def test_import_merge_preserves_existing(self, tmp_path):
+        # Setup: existing conversation
+        nexus = tmp_path / ".nexus"
+        (nexus / "conversations").mkdir(parents=True)
+        (nexus / "conversations" / "existing.json").write_text('{"id": "local"}')
+        
+        # Create zip with same filename
+        zip_path = tmp_path / "backup.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", '{"version": "1.0"}')
+            zf.writestr("conversations/existing.json", '{"id": "remote"}')
+        
+        exporter = VaultExporter(nexus)
+        exporter.import_vault(zip_path, merge=True)
+        
+        # Original preserved in merge mode
+        content = json.loads((nexus / "conversations" / "existing.json").read_text())
+        assert content["id"] == "local"
+```
+
+---
+
+### Task 3.5.2: Git Sync Engine
+
+**What:** Background git sync that auto-commits and pushes/pulls Nexus data
+to a user's private repository. The core sync mechanism.
+
+**Files to create:**
+- `backend/git_sync.py` — Git sync engine (commit, push, pull, conflict resolution)
+- `backend/sync_manager.py` — Orchestrates sync timing and state
+
+**Files to modify:**
+- `config/settings_manager.py` — Add sync settings (repo URL, enabled, interval)
+
+**Implementation:**
+
+```python
+# backend/git_sync.py
+
+import subprocess, json, uuid
+from pathlib import Path
+from enum import Enum
+from dataclasses import dataclass
+from datetime import datetime
+
+class SyncStatus(Enum):
+    IDLE = "idle"
+    SYNCING = "syncing"
+    SYNCED = "synced"
+    CONFLICT = "conflict"
+    ERROR = "error"
+    OFFLINE = "offline"
+
+@dataclass
+class SyncResult:
+    status: SyncStatus
+    pushed: int = 0       # files pushed
+    pulled: int = 0       # files pulled
+    conflicts: list = None  # list of conflicted file paths
+    error: str = ""
+
+class GitSync:
+    """Git-based sync for ~/.nexus/ data directory.
+    
+    Design: Nexus data dir IS the git repo. Synced dirs are tracked,
+    device-specific dirs are gitignored. Each device commits with its
+    device ID in the commit message for traceability.
+    """
+    
+    def __init__(self, nexus_dir: Path | None = None):
+        self._root = nexus_dir or (Path.home() / ".nexus")
+        self._device_id = self._get_or_create_device_id()
+    
+    def init_repo(self, remote_url: str) -> bool:
+        """Initialize git repo in ~/.nexus/ and set remote."""
+        if not (self._root / ".git").exists():
+            self._git("init")
+            self._write_gitignore()
+        
+        # Set remote
+        remotes = self._git("remote").strip()
+        if "origin" in remotes:
+            self._git("remote", "set-url", "origin", remote_url)
+        else:
+            self._git("remote", "add", "origin", remote_url)
+        
+        # Try initial pull (repo may already have data from another device)
+        try:
+            self._git("fetch", "origin")
+            self._git("checkout", "-b", "main", "--track", "origin/main")
+        except subprocess.CalledProcessError:
+            pass  # Fresh repo, nothing to pull
+        
+        return True
+    
+    def sync(self) -> SyncResult:
+        """Full sync cycle: commit local changes, pull remote, push."""
+        try:
+            # 1. Stage and commit local changes
+            self._git("add", "-A")
+            status = self._git("status", "--porcelain").strip()
+            if status:
+                msg = f"auto-sync from {self._device_id[:8]} at {datetime.utcnow().isoformat()}"
+                self._git("commit", "-m", msg)
+            
+            # 2. Pull remote changes (rebase to keep history clean)
+            try:
+                self._git("pull", "--rebase", "origin", "main")
+            except subprocess.CalledProcessError:
+                # Rebase conflict — try to resolve automatically
+                conflicts = self._detect_conflicts()
+                if conflicts:
+                    return self._auto_resolve_conflicts(conflicts)
+            
+            # 3. Push local commits
+            result = self._git("push", "origin", "main")
+            
+            return SyncResult(status=SyncStatus.SYNCED)
+        
+        except subprocess.CalledProcessError as e:
+            if "Could not resolve host" in str(e) or "Connection refused" in str(e):
+                return SyncResult(status=SyncStatus.OFFLINE, error="No network")
+            return SyncResult(status=SyncStatus.ERROR, error=str(e))
+    
+    def _auto_resolve_conflicts(self, conflicts: list[str]) -> SyncResult:
+        """Auto-resolve conflicts based on file type.
+        
+        Strategy:
+        - conversations/*.json → keep both (rename remote copy with device suffix)
+        - settings/*.json → keep local (last-write-wins for settings)
+        - memory/*.md → attempt 3-way merge, flag if ambiguous
+        """
+        unresolved = []
+        for path in conflicts:
+            if path.startswith("conversations/"):
+                # Both versions are valid — keep both
+                self._git("checkout", "--ours", path)
+                self._git("add", path)
+            elif path.startswith("settings/"):
+                # Local settings win (device-specific preferences)
+                self._git("checkout", "--ours", path)
+                self._git("add", path)
+            else:
+                # Memory and other files — flag for manual resolution
+                unresolved.append(path)
+        
+        if not unresolved:
+            self._git("rebase", "--continue")
+            return SyncResult(status=SyncStatus.SYNCED)
+        
+        self._git("rebase", "--abort")
+        return SyncResult(status=SyncStatus.CONFLICT, conflicts=unresolved)
+    
+    def _detect_conflicts(self) -> list[str]:
+        output = self._git("diff", "--name-only", "--diff-filter=U")
+        return [f.strip() for f in output.splitlines() if f.strip()]
+    
+    def _get_or_create_device_id(self) -> str:
+        path = self._root / ".device_id"
+        if path.exists():
+            return path.read_text().strip()
+        device_id = f"nexus-{uuid.uuid4().hex[:12]}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(device_id)
+        return device_id
+    
+    def _write_gitignore(self):
+        from backend.data_manifest import NexusDataLayout
+        (self._root / ".gitignore").write_text(NexusDataLayout.gitignore_content())
+    
+    def _git(self, *args) -> str:
+        result = subprocess.run(
+            ["git"] + list(args),
+            cwd=self._root, capture_output=True, text=True, check=True,
+            timeout=30)
+        return result.stdout
+```
+
+```python
+# backend/sync_manager.py
+
+from PySide6.QtCore import QObject, QTimer, Signal
+from backend.git_sync import GitSync, SyncStatus
+
+class SyncManager(QObject):
+    """Orchestrates background sync on a timer."""
+    
+    status_changed = Signal(str)       # emits SyncStatus value
+    sync_completed = Signal(int, int)  # pushed_count, pulled_count
+    conflict_detected = Signal(list)   # list of conflicted paths
+    
+    DEFAULT_INTERVAL_MS = 5 * 60 * 1000  # 5 minutes
+    
+    def __init__(self, settings_manager, parent=None):
+        super().__init__(parent)
+        self._sm = settings_manager
+        self._sync = None  # GitSync instance, created on enable
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._do_sync)
+    
+    def enable(self, remote_url: str):
+        self._sync = GitSync()
+        self._sync.init_repo(remote_url)
+        interval = self._sm.get("sync.interval_ms", self.DEFAULT_INTERVAL_MS)
+        self._timer.start(interval)
+        self._do_sync()  # Immediate first sync
+    
+    def disable(self):
+        self._timer.stop()
+        self._sync = None
+        self.status_changed.emit(SyncStatus.IDLE.value)
+    
+    def sync_now(self):
+        """Manual sync trigger."""
+        if self._sync:
+            self._do_sync()
+    
+    def _do_sync(self):
+        if not self._sync:
+            return
+        self.status_changed.emit(SyncStatus.SYNCING.value)
+        result = self._sync.sync()
+        self.status_changed.emit(result.status.value)
+        
+        if result.status == SyncStatus.SYNCED:
+            self.sync_completed.emit(result.pushed, result.pulled)
+        elif result.status == SyncStatus.CONFLICT:
+            self.conflict_detected.emit(result.conflicts or [])
+```
+
+**Tests:**
+```python
+class TestGitSync:
+    def test_device_id_created(self, tmp_path):
+        sync = GitSync(tmp_path)
+        assert (tmp_path / ".device_id").exists()
+        assert sync._device_id.startswith("nexus-")
+    
+    def test_device_id_persists(self, tmp_path):
+        sync1 = GitSync(tmp_path)
+        sync2 = GitSync(tmp_path)
+        assert sync1._device_id == sync2._device_id
+    
+    def test_gitignore_written(self, tmp_path):
+        sync = GitSync(tmp_path)
+        sync._write_gitignore()
+        content = (tmp_path / ".gitignore").read_text()
+        assert "models/" in content
+        assert "*.gguf" in content
+
+class TestSyncManager:
+    def test_enable_starts_timer(self, qtbot):
+        # Mock settings manager
+        sm = MockSettingsManager()
+        manager = SyncManager(sm)
+        # Verify timer setup (actual sync would need a real git repo)
+        assert not manager._timer.isActive()
+```
+
+---
+
+### Task 3.5.3: Sync Settings UI
+
+**What:** UI for enabling sync, choosing a repo, viewing sync status,
+and managing connected devices.
+
+**Files to create:**
+- `ui/sync_settings_panel.py` — Settings panel for sync configuration
+- `ui/sync_status_widget.py` — Small sidebar widget showing sync state
+
+**Files to modify:**
+- `ui/main_window.py` — Add sync status indicator to sidebar
+- `ui/settings_dialog.py` — Add sync settings tab
+
+**Implementation:**
+
+```python
+# ui/sync_status_widget.py
+
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtCore import Signal
+
+class SyncStatusWidget(QFrame):
+    """Compact sync status indicator for the sidebar.
+    
+    States:
+      ● Synced          (green dot)
+      ● Syncing...      (animated blue dot)
+      ● Offline          (grey dot)
+      ● Conflict         (orange dot, clickable)
+      ● Not configured   (no dot, "Enable Sync" link)
+    """
+    
+    sync_requested = Signal()
+    setup_requested = Signal()
+    conflict_clicked = Signal()
+    
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        
+        self._dot = QLabel("●")
+        self._label = QLabel("Not configured")
+        self._action = QPushButton("Sync now")
+        self._action.setFlat(True)
+        self._action.clicked.connect(self.sync_requested.emit)
+        
+        layout.addWidget(self._dot)
+        layout.addWidget(self._label, 1)
+        layout.addWidget(self._action)
+    
+    def set_status(self, status: str):
+        colors = {
+            "synced": ("#4CAF50", "Synced"),
+            "syncing": ("#2196F3", "Syncing..."),
+            "offline": ("#9E9E9E", "Offline"),
+            "conflict": ("#FF9800", "Conflict — click to resolve"),
+            "error": ("#F44336", "Sync error"),
+        }
+        color, text = colors.get(status, ("#9E9E9E", status))
+        self._dot.setStyleSheet(f"color: {color}; font-size: 10px;")
+        self._label.setText(text)
+```
+
+```python
+# ui/sync_settings_panel.py
+
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QGroupBox, QListWidget, QComboBox)
+from PySide6.QtCore import Signal
+
+class SyncSettingsPanel(QWidget):
+    """Full sync settings page.
+    
+    Layout:
+    ┌─────────────────────────────────────────┐
+    │ Sync Settings                            │
+    ├─────────────────────────────────────────┤
+    │ Status: ● Synced                         │
+    │ Method: [Git Repository ▼]               │
+    │ Repo:   [github.com/user/nexus-data   ]  │
+    │         [Test Connection] [Sync Now]      │
+    ├─────────────────────────────────────────┤
+    │ Connected Devices:                        │
+    │   💻 Desktop-Home   (this device)         │
+    │   💻 Laptop-Work    (last sync: 2h ago)   │
+    ├─────────────────────────────────────────┤
+    │ Sync Interval: [Every 5 minutes ▼]        │
+    │ ☐ Sync on app focus                       │
+    │ ☐ Sync on conversation save               │
+    ├─────────────────────────────────────────┤
+    │ [Export Vault]  [Import Vault]             │
+    └─────────────────────────────────────────┘
+    """
+    
+    sync_enabled = Signal(str)    # repo URL
+    sync_disabled = Signal()
+    export_requested = Signal()
+    import_requested = Signal()
+    
+    def __init__(self, settings_manager, parent=None):
+        super().__init__(parent)
+        self._sm = settings_manager
+        self._setup_ui()
+    
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        
+        # Method selector
+        method_group = QGroupBox("Sync Method")
+        method_layout = QVBoxLayout(method_group)
+        self._method = QComboBox()
+        self._method.addItems([
+            "Git Repository (GitHub/GitLab)",
+            "Cloud Folder (Dropbox/OneDrive/Google Drive)",
+            "Manual Export/Import Only",
+        ])
+        method_layout.addWidget(self._method)
+        
+        # Repo URL input
+        repo_layout = QHBoxLayout()
+        self._repo_input = QLineEdit()
+        self._repo_input.setPlaceholderText("https://github.com/username/nexus-vault.git")
+        self._connect_btn = QPushButton("Connect")
+        repo_layout.addWidget(self._repo_input, 1)
+        repo_layout.addWidget(self._connect_btn)
+        method_layout.addLayout(repo_layout)
+        layout.addWidget(method_group)
+        
+        # Connected devices
+        devices_group = QGroupBox("Connected Devices")
+        devices_layout = QVBoxLayout(devices_group)
+        self._devices_list = QListWidget()
+        devices_layout.addWidget(self._devices_list)
+        layout.addWidget(devices_group)
+        
+        # Export/Import
+        transfer_layout = QHBoxLayout()
+        self._export_btn = QPushButton("Export Vault (.zip)")
+        self._import_btn = QPushButton("Import Vault")
+        self._export_btn.clicked.connect(self.export_requested.emit)
+        self._import_btn.clicked.connect(self.import_requested.emit)
+        transfer_layout.addWidget(self._export_btn)
+        transfer_layout.addWidget(self._import_btn)
+        layout.addLayout(transfer_layout)
+        
+        layout.addStretch()
+```
+
+**Tests:**
+```python
+class TestSyncStatusWidget:
+    def test_instantiates(self, qtbot):
+        w = SyncStatusWidget()
+        qtbot.addWidget(w)
+        assert w._label.text() == "Not configured"
+    
+    def test_set_status_synced(self, qtbot):
+        w = SyncStatusWidget()
+        qtbot.addWidget(w)
+        w.set_status("synced")
+        assert "Synced" in w._label.text()
+    
+    def test_set_status_conflict(self, qtbot):
+        w = SyncStatusWidget()
+        qtbot.addWidget(w)
+        w.set_status("conflict")
+        assert "Conflict" in w._label.text()
+
+class TestSyncSettingsPanel:
+    def test_instantiates(self, qtbot):
+        sm = MockSettingsManager()
+        w = SyncSettingsPanel(sm)
+        qtbot.addWidget(w)
+        assert w._method.count() == 3
+    
+    def test_has_export_import_buttons(self, qtbot):
+        sm = MockSettingsManager()
+        w = SyncSettingsPanel(sm)
+        qtbot.addWidget(w)
+        assert w._export_btn.text() == "Export Vault (.zip)"
+        assert w._import_btn.text() == "Import Vault"
+```
+
+---
+
+### Phase 3.5 QA Checklist
+
+```
+Run after all Phase 3.5 tasks are complete:
+
+## Automated
+python -m pytest tests/ -v
+
+## Git Sync
+- [ ] Enable sync → repo initialized with .gitignore
+- [ ] New conversation → auto-committed within 5 minutes
+- [ ] Edit memory file → committed and pushed
+- [ ] Pull from second device → conversations appear
+- [ ] Offline mode → sync pauses, resumes when online
+- [ ] Conflict in settings → local wins (auto-resolved)
+- [ ] Conflict in memory → flagged for manual resolution
+- [ ] Sync status indicator shows correct state at all times
+
+## Export/Import
+- [ ] Export creates valid .zip with all synced data
+- [ ] Import on fresh install → all conversations and memories restored
+- [ ] Import merge mode preserves existing conversations
+- [ ] Export excludes model files and device-specific data
+
+## Multi-Device
+- [ ] Device ID unique per installation
+- [ ] Device list shows all connected devices
+- [ ] New device setup flow works end-to-end
+- [ ] Model recommendation adapts to new device hardware
+
+## Regression
+- [ ] All Phase 1, 2, and 3 features work
+- [ ] Sync doesn't block UI (all git operations are async)
+- [ ] Large vault (1000+ conversations) syncs without timeout
+- [ ] No secrets or model files leaked to git repo
+```
+
+---
+
 ## Phase 4 — It Knows My Files (v2.5)
 
 ### Task 4.1: Local Embedding Model

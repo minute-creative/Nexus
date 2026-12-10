@@ -100,6 +100,35 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 
 ---
 
+## Phase 3.5 — Sync Across Devices (v2.1)
+*Goal: Your AI, your data, everywhere. Like cloud saves for games — but for your local AI.*
+
+### 3.5.1 Git-Based Sync
+- [ ] All Nexus data lives in `~/.nexus/` as portable files: conversations (JSON), memory (markdown), settings (JSON), model configs (JSON)
+- [ ] One-click "Enable Sync" → user picks a private GitHub/GitLab repo (or creates one)
+- [ ] Background git sync: auto-commit on conversation save, push/pull every 5 minutes or on app focus
+- [ ] Conflict resolution: append-only for conversations (no conflicts), last-write-wins for settings, 3-way merge for memory edits
+- [ ] Sync status indicator in sidebar: "Synced ✓" / "Syncing..." / "Conflict (click to resolve)"
+- [ ] `.gitignore` for device-specific files: model files, file index, vector DB, KV cache, temp files
+
+### 3.5.2 Alternative Sync Methods
+- [ ] Cloud folder sync: point Nexus data dir at Dropbox/OneDrive/Google Drive folder — no config needed
+- [ ] Manual export/import: export entire vault as a single .nexus-backup zip, import on another device
+- [ ] LAN sync (stretch): mDNS device discovery on local network, direct peer-to-peer transfer over HTTPS
+
+### 3.5.3 Multi-Device Setup
+- [ ] New device flow: install Nexus → "Connect to existing vault" → enter repo URL or cloud folder → all conversations and memories appear
+- [ ] Model recommendation adapts per device: desktop gets 7B Q5, laptop gets 3B Q4 — same conversations, different models
+- [ ] Device registry: each device has an ID, settings show which devices are connected
+- [ ] Selective sync: choose which conversations/memories to sync (some things stay on one device only)
+
+**What syncs:** Conversations, memory vault, settings, model configs, custom prompts, profiles.
+**What does NOT sync:** Model files (3-7GB — too large), file index / vector DB (device-specific, rebuilt locally), KV cache.
+
+**Ship when:** Users set up Nexus on a second device and all their conversations and memories appear within a minute. It feels like cloud saves for games.
+
+---
+
 ## Phase 4 — It Knows My Files (v2.5)
 *Goal: Nexus understands everything on your computer. Ask questions about your own data.*
 
@@ -170,6 +199,7 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 | Phase 1 | Install-to-first-message time | < 2 minutes |
 | Phase 2 | Daily active usage (hotkey invocations) | 20+ per day |
 | Phase 3 | Conversation retention (users who return next day) | > 60% |
+| Phase 3.5 | Multi-device users (syncing 2+ devices) | > 30% of active users |
 | Phase 4 | File queries per week | 10+ per user |
 | Phase 5 | Tasks delegated per week | 5+ per user |
 
