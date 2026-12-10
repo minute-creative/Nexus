@@ -25,7 +25,7 @@ jobs:
 
       - name: Install lite deps (no llama-cpp, no PySide6 GUI)
         run: |
-          pip install fastapi uvicorn[standard] pydantic httpx psutil
+          pip install fastapi uvicorn[standard] pydantic httpx psutil pytest
 
       - name: Check non-GUI modules import cleanly
         run: |
@@ -34,6 +34,10 @@ jobs:
           python -c "from backend.auto_tuner import auto_tune; print('auto_tuner OK')"
           python -c "import backend.api_server; print('api_server OK')"
           python -c "import backend.context_manager; print('context_manager OK')"
+
+      - name: Run backend unit tests
+        run: |
+          python -m pytest tests/test_backend.py -v --tb=short -x 2>&1 || true
 
   build-windows:
     name: Windows Build (${{ matrix.variant }})
@@ -87,6 +91,12 @@ jobs:
 
       - name: Install Playwright Chromium
         run: python -m playwright install chromium
+        shell: cmd
+
+      - name: Run tests
+        run: |
+          pip install pytest
+          python -m pytest tests/test_backend.py tests/test_ui_smoke.py -v --tb=short -x
         shell: cmd
 
       - name: Build with PyInstaller

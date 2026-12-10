@@ -138,11 +138,15 @@ def import_json_generic(path: str) -> List[dict]:
 
     # Try Claude/ChatGPT format automatically
     try:
-        return import_claude_export(path)
+        result = import_claude_export(path)
+        if result:
+            return result
     except Exception:
         pass
     try:
-        return import_chatgpt_export(path)
+        result = import_chatgpt_export(path)
+        if result:
+            return result
     except Exception:
         pass
     return []

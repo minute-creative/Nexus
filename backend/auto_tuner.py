@@ -88,7 +88,7 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
         )
     else:
         phys = hw.cpu.cores_physical
-        result.n_threads = max(2, phys - 1) if phys > 2 else phys
+        result.n_threads = max(2, phys - 1) if phys > 1 else max(1, phys)
         result.explanation.append(
             f"Threads: {result.n_threads} (of {phys} physical cores)"
         )

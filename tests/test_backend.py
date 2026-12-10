@@ -1,0 +1,522 @@
+"""Unit tests for backend logic — runs without GPU or model files."""
+import json
+import os
+import struct
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+# ── Settings Manager ─────────────────────────────────────────────────────────
+
+class TestSettingsManager:
+    def setup_method(self):
+        from config.settings_manager import SettingsManager
+        self._tmpdir = tempfile.mkdtemp()
+        with patch.object(SettingsManager, '__init__', lambda self_: None):
+            self.sm = SettingsManager()
+        self.sm.base_dir = Path(self._tmpdir)
+        (self.sm.base_dir / "conversations").mkdir(parents=True, exist_ok=True)
+        (self.sm.base_dir / "kvcache").mkdir(parents=True, exist_ok=True)
+        self.sm.settings_path = self.sm.base_dir / "settings.json"
+        from config.settings_manager import DEFAULT_SETTINGS
+        self.sm._settings = dict(DEFAULT_SETTINGS)
+
+    def test_get_nested_key(self):
+        self.sm._settings = {"model": {"n_ctx": 4096}}
+        assert self.sm.get("model.n_ctx") == 4096
+
+    def test_get_missing_returns_default(self):
+        assert self.sm.get("nonexistent.key", 42) == 42
+
+    def test_set_creates_nested(self):
+        self.sm.set("model.new_param", 999)
+        assert self.sm._settings["model"]["new_param"] == 999
+
+    def test_set_persists_to_disk(self):
+        self.sm.set("model.n_ctx", 16384)
+        with open(self.sm.settings_path) as f:
+            data = json.load(f)
+        assert data["model"]["n_ctx"] == 16384
+
+    def test_new_conversation_has_required_keys(self):
+        conv = self.sm.new_conversation("Test")
+        assert "id" in conv
+        assert conv["title"] == "Test"
+        assert conv["current_branch"] == "main"
+        assert "main" in conv["branches"]
+        assert "main" in conv["messages_by_branch"]
+
+    def test_save_and_load_conversation(self):
+        conv = self.sm.new_conversation("Round trip")
+        conv["messages"] = [{"role": "user", "content": "hi"}]
+        self.sm.save_conversation(conv)
+        loaded = self.sm.load_conversations()
+        assert any(c["id"] == conv["id"] for c in loaded)
+
+    def test_delete_conversation(self):
+        conv = self.sm.new_conversation("Delete me")
+        self.sm.save_conversation(conv)
+        self.sm.delete_conversation(conv["id"])
+        path = self.sm.base_dir / "conversations" / f"{conv['id']}.json"
+        assert not path.exists()
+
+    def test_merge_preserves_defaults(self):
+        defaults = {"a": 1, "b": {"c": 2, "d": 3}}
+        overrides = {"b": {"c": 99}}
+        result = self.sm._merge(defaults, overrides)
+        assert result["a"] == 1
+        assert result["b"]["c"] == 99
+        assert result["b"]["d"] == 3
+
+
+# ── Context Manager ──────────────────────────────────────────────────────────
+
+class TestContextManager:
+    def setup_method(self):
+        from backend.context_manager import ContextManager
+        self._tmpdir = tempfile.mkdtemp()
+        self.cm = ContextManager(self._tmpdir)
+
+    def _make_conv(self, messages=None):
+        return {
+            "id": str(uuid.uuid4()),
+            "current_branch": "main",
+            "branches": {"main": {"name": "main", "fork_at": 0}},
+            "messages_by_branch": {"main": messages or []},
+            "messages": messages or [],
+        }
+
+    def test_get_branch_messages_default(self):
+        conv = self._make_conv([{"role": "user", "content": "hello"}])
+        msgs = self.cm.get_branch_messages(conv)
+        assert len(msgs) == 1
+        assert msgs[0]["content"] == "hello"
+
+    def test_set_branch_messages(self):
+        conv = self._make_conv()
+        new_msgs = [{"role": "user", "content": "updated"}]
+        self.cm.set_branch_messages(conv, new_msgs)
+        assert self.cm.get_branch_messages(conv) == new_msgs
+
+    def test_create_branch_forks_messages(self):
+        msgs = [
+            {"role": "user", "content": "msg1"},
+            {"role": "assistant", "content": "reply1"},
+            {"role": "user", "content": "msg2"},
+        ]
+        conv = self._make_conv(msgs)
+        bid = self.cm.create_branch(conv, "test-branch", 2)
+        branch_msgs = self.cm.get_branch_messages(conv, bid)
+        assert len(branch_msgs) == 2
+        assert branch_msgs[-1]["content"] == "reply1"
+
+    def test_switch_branch(self):
+        conv = self._make_conv([{"role": "user", "content": "main msg"}])
+        bid = self.cm.create_branch(conv, "alt", 0)
+        self.cm.set_branch_messages(conv, [{"role": "user", "content": "alt msg"}], bid)
+        self.cm.switch_branch(conv, bid)
+        assert conv["current_branch"] == bid
+
+    def test_delete_branch_switches_to_main(self):
+        conv = self._make_conv()
+        bid = self.cm.create_branch(conv, "temp", 0)
+        self.cm.switch_branch(conv, bid)
+        self.cm.delete_branch(conv, bid)
+        assert conv["current_branch"] == "main"
+
+    def test_cannot_delete_main(self):
+        conv = self._make_conv([{"role": "user", "content": "keep me"}])
+        self.cm.delete_branch(conv, "main")
+        assert "main" in conv["branches"]
+
+    def test_kv_disk_usage(self):
+        assert self.cm.kv_disk_usage_mb() == 0
+        (Path(self._tmpdir) / "test_main.bin").write_bytes(b"\x00" * (2 * 1024 * 1024))
+        assert self.cm.kv_disk_usage_mb() >= 1.0
+
+    def test_clear_all_kv(self):
+        (Path(self._tmpdir) / "a_main.bin").write_bytes(b"\x00" * 100)
+        (Path(self._tmpdir) / "b_main.bin").write_bytes(b"\x00" * 100)
+        self.cm.clear_all_kv()
+        assert self.cm.kv_disk_usage_mb() == 0
+
+    def test_should_compress_below_threshold(self):
+        mm = MagicMock()
+        mm.context_info.return_value = {"used": 100, "total": 4096, "ratio": 0.02}
+        assert not self.cm.should_compress(mm)
+
+    def test_should_compress_above_threshold(self):
+        mm = MagicMock()
+        mm.context_info.return_value = {"used": 3500, "total": 4096, "ratio": 0.85}
+        assert self.cm.should_compress(mm)
+
+
+# ── Auto Tuner ───────────────────────────────────────────────────────────────
+
+class TestAutoTuner:
+    def _make_hw(self, **overrides):
+        from backend.hardware_detector import SystemInfo, CPUInfo, GPUInfo
+        hw = SystemInfo()
+        hw.cpu = CPUInfo(
+            name="Test CPU", vendor="intel",
+            cores_physical=8, cores_logical=16,
+            has_avx=True, has_avx2=True,
+        )
+        hw.ram_total_mb = 32768
+        hw.ram_available_mb = 24000
+        hw.gpus = []
+        hw.recommended_backend = "cpu"
+        hw.recommended_gpu_index = -1
+        for k, v in overrides.items():
+            setattr(hw, k, v)
+        return hw
+
+    def test_threads_uses_physical_minus_one(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        hw.cpu.is_hybrid = False
+        result = auto_tune(hw)
+        assert result.n_threads == 7  # 8 physical - 1
+
+    def test_hybrid_cpu_uses_pcores_only(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        hw.cpu.is_hybrid = True
+        hw.cpu.p_cores = 6
+        hw.cpu.e_cores = 4
+        result = auto_tune(hw)
+        assert result.n_threads == 6
+
+    def test_batch_scales_with_ram(self):
+        from backend.auto_tuner import auto_tune
+        hw_low = self._make_hw(ram_available_mb=6000, ram_total_mb=8000)
+        hw_high = self._make_hw(ram_available_mb=48000, ram_total_mb=64000)
+        r_low = auto_tune(hw_low)
+        r_high = auto_tune(hw_high)
+        assert r_low.n_batch < r_high.n_batch
+
+    def test_no_gpu_returns_cpu_backend(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        result = auto_tune(hw)
+        assert result.backend == "cpu"
+        assert result.n_gpu_layers == 0
+
+    def test_gpu_layers_bounded_by_block_count(self):
+        from backend.auto_tuner import auto_tune
+        from backend.hardware_detector import GPUInfo
+        gpu = GPUInfo(name="RTX 4090", vendor="nvidia", vram_mb=24000,
+                      cuda_available=True, vulkan_available=True)
+        hw = self._make_hw(gpus=[gpu], recommended_backend="cuda", recommended_gpu_index=0)
+        with patch("backend.auto_tuner._read_gguf_info") as mock_meta, \
+             patch("os.path.isfile", return_value=True):
+            mock_meta.return_value = {
+                "block_count": 32, "embedding_length": 4096,
+                "context_length": 8192, "file_size_mb": 4000,
+            }
+            result = auto_tune(hw, model_path="/fake/model.gguf")
+        assert 0 < result.n_gpu_layers <= 32
+
+    def test_context_does_not_exceed_model_limit(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw(ram_available_mb=128000)
+        with patch("backend.auto_tuner._read_gguf_info") as mock_meta, \
+             patch("os.path.isfile", return_value=True):
+            mock_meta.return_value = {
+                "block_count": 32, "embedding_length": 4096,
+                "context_length": 4096, "file_size_mb": 2000,
+            }
+            result = auto_tune(hw, model_path="/fake/model.gguf")
+        assert result.n_ctx <= 4096
+
+    def test_context_respects_ram_budget(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw(ram_available_mb=4000, ram_total_mb=8000)
+        with patch("backend.auto_tuner._read_gguf_info") as mock_meta, \
+             patch("os.path.isfile", return_value=True):
+            mock_meta.return_value = {
+                "block_count": 80, "embedding_length": 8192,
+                "context_length": 131072, "file_size_mb": 3000,
+            }
+            result = auto_tune(hw, model_path="/fake/model.gguf")
+        # With only 4GB available - 3GB model - 2GB reserve = ~negative,
+        # should clamp to minimum 2048
+        assert result.n_ctx >= 2048
+
+    def test_single_core_uses_one_thread(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        hw.cpu.cores_physical = 1
+        hw.cpu.cores_logical = 1
+        hw.cpu.is_hybrid = False
+        result = auto_tune(hw)
+        assert result.n_threads == 1
+
+    def test_dual_core_uses_two_threads(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        hw.cpu.cores_physical = 2
+        hw.cpu.cores_logical = 4
+        hw.cpu.is_hybrid = False
+        result = auto_tune(hw)
+        assert result.n_threads == 2
+
+    def test_explanation_populated(self):
+        from backend.auto_tuner import auto_tune
+        hw = self._make_hw()
+        result = auto_tune(hw)
+        assert len(result.explanation) > 0
+
+
+# ── GGUF Metadata Reader ────────────────────────────────────────────────────
+
+class TestGGUFReader:
+    def _make_gguf(self, kv_pairs: dict) -> str:
+        """Create a minimal valid GGUF file with given key-value pairs."""
+        path = os.path.join(tempfile.mkdtemp(), "test.gguf")
+        with open(path, "wb") as f:
+            f.write(b"GGUF")                              # magic
+            f.write(struct.pack("<I", 3))                  # version
+            f.write(struct.pack("<Q", 0))                  # tensor count
+            f.write(struct.pack("<Q", len(kv_pairs)))      # kv count
+            for key, (vtype, val) in kv_pairs.items():
+                key_bytes = key.encode("utf-8")
+                f.write(struct.pack("<Q", len(key_bytes)))
+                f.write(key_bytes)
+                f.write(struct.pack("<I", vtype))
+                if vtype == 4:  # uint32
+                    f.write(struct.pack("<I", val))
+                elif vtype == 8:  # string
+                    val_bytes = val.encode("utf-8")
+                    f.write(struct.pack("<Q", len(val_bytes)))
+                    f.write(val_bytes)
+        return path
+
+    def test_reads_architecture(self):
+        from backend.machine_detector import read_gguf_meta
+        path = self._make_gguf({
+            "general.architecture": (8, "llama"),
+            "llama.block_count": (4, 40),
+            "llama.embedding_length": (4, 5120),
+            "llama.context_length": (4, 32768),
+        })
+        meta = read_gguf_meta(path)
+        assert meta["architecture"] == "llama"
+        assert meta["block_count"] == 40
+        assert meta["embedding_length"] == 5120
+        assert meta["context_length"] == 32768
+
+    def test_invalid_file_returns_defaults(self):
+        from backend.machine_detector import read_gguf_meta
+        path = os.path.join(tempfile.mkdtemp(), "bad.gguf")
+        with open(path, "wb") as f:
+            f.write(b"NOT_GGUF")
+        meta = read_gguf_meta(path)
+        assert meta["block_count"] == 32
+        assert meta["architecture"] == "unknown"
+
+    def test_nonexistent_file(self):
+        from backend.machine_detector import read_gguf_meta
+        meta = read_gguf_meta("/nonexistent/path.gguf")
+        assert meta["block_count"] == 32
+
+
+# ── Model Manager (without actual model) ────────────────────────────────────
+
+class TestModelManager:
+    def test_starts_unloaded(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        assert not mm.is_loaded()
+        assert mm.model_name() == ""
+
+    def test_context_info_unloaded(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        info = mm.context_info()
+        assert info["used"] == 0
+        assert info["ratio"] == 0.0
+
+    def test_unload_is_idempotent(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        mm.unload()
+        mm.unload()
+        assert not mm.is_loaded()
+
+    def test_stream_raises_without_model(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        with pytest.raises(RuntimeError, match="No model loaded"):
+            list(mm.stream([], {}))
+
+    def test_complete_raises_without_model(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        with pytest.raises(RuntimeError, match="No model loaded"):
+            mm.complete([], {})
+
+
+# ── Thinking Mode ────────────────────────────────────────────────────────────
+
+class TestThinkingMode:
+    def test_all_modes_exist(self):
+        from backend.model_manager import THINKING_MODES
+        assert "low" in THINKING_MODES
+        assert "medium" in THINKING_MODES
+        assert "high" in THINKING_MODES
+        assert "max" in THINKING_MODES
+
+    def test_low_disables_thinking(self):
+        from backend.model_manager import THINKING_MODES
+        assert THINKING_MODES["low"]["think_tokens"] is False
+
+    def test_max_has_highest_budget(self):
+        from backend.model_manager import THINKING_MODES
+        assert THINKING_MODES["max"]["max_think_tokens"] > THINKING_MODES["high"]["max_think_tokens"]
+
+    def test_apply_qwen3_think_tag(self):
+        from backend.model_manager import apply_thinking_mode
+        msgs = [{"role": "user", "content": "hello"}]
+        result = apply_thinking_mode(msgs, "high", "qwen3-8b")
+        assert result[0]["content"].startswith("/think")
+
+    def test_apply_qwen3_no_think_tag(self):
+        from backend.model_manager import apply_thinking_mode
+        msgs = [{"role": "user", "content": "hello"}]
+        result = apply_thinking_mode(msgs, "low", "qwen3-8b")
+        assert result[0]["content"].startswith("/no_think")
+
+    def test_apply_generic_injects_system(self):
+        from backend.model_manager import apply_thinking_mode
+        msgs = [{"role": "user", "content": "hello"}]
+        result = apply_thinking_mode(msgs, "high", "llama-3")
+        assert result[0]["role"] == "system"
+        assert "think" in result[0]["content"].lower()
+
+    def test_strip_think_tags(self):
+        from backend.model_manager import strip_think_tags
+        text = "Before <think>reasoning here</think> After"
+        thinking, answer = strip_think_tags(text)
+        assert "reasoning here" in thinking
+        assert "After" in answer
+        assert "<think>" not in answer
+
+
+# ── Hardware Detector (data classes & helpers) ───────────────────────────────
+
+class TestHardwareDetector:
+    def test_dataclass_defaults(self):
+        from backend.hardware_detector import CPUInfo, GPUInfo, SystemInfo
+        cpu = CPUInfo()
+        assert cpu.vendor == "unknown"
+        assert cpu.has_avx is False
+        gpu = GPUInfo()
+        assert gpu.vram_mb == 0
+        sys = SystemInfo()
+        assert sys.recommended_backend == "cpu"
+
+    def test_system_summary_format(self):
+        from backend.hardware_detector import (
+            SystemInfo, CPUInfo, GPUInfo, system_summary,
+        )
+        info = SystemInfo()
+        info.cpu = CPUInfo(name="Test CPU", vendor="intel", cores_physical=4,
+                          cores_logical=8, has_avx=True, has_avx2=True)
+        info.ram_total_mb = 16384
+        info.ram_available_mb = 12000
+        info.gpus = [GPUInfo(name="RTX 3060", vendor="nvidia", vram_mb=12000,
+                             cuda_available=True)]
+        info.recommended_gpu_index = 0
+        summary = system_summary(info)
+        assert "Test CPU" in summary
+        assert "AVX" in summary
+        assert "RTX 3060" in summary
+        assert "recommended" in summary.lower()
+
+    def test_summary_no_gpu(self):
+        from backend.hardware_detector import SystemInfo, CPUInfo, system_summary
+        info = SystemInfo()
+        info.cpu = CPUInfo(name="Cheap CPU", vendor="amd")
+        info.ram_total_mb = 8192
+        info.ram_available_mb = 6000
+        summary = system_summary(info)
+        assert "Cheap CPU" in summary
+        assert "cpu" in summary.lower()
+
+
+# ── Project System ───────────────────────────────────────────────────────────
+
+class TestProjectSystem:
+    def setup_method(self):
+        self._tmpdir = Path(tempfile.mkdtemp())
+
+    def test_create_and_get(self):
+        from backend.project_system import ProjectManager
+        pm = ProjectManager(self._tmpdir)
+        proj = pm.create("Test Project")
+        assert proj.name == "Test Project"
+        loaded = pm.get(proj.id)
+        assert loaded is not None
+        assert loaded.name == "Test Project"
+
+    def test_list_projects(self):
+        from backend.project_system import ProjectManager
+        pm = ProjectManager(self._tmpdir)
+        pm.create("A")
+        pm.create("B")
+        projects = pm.list_projects()
+        names = [p.name for p in projects]
+        assert "A" in names
+        assert "B" in names
+
+    def test_add_conversation_to_project(self):
+        from backend.project_system import ProjectManager
+        pm = ProjectManager(self._tmpdir)
+        proj = pm.create("With Convos")
+        pm.add_conversation(proj.id, "conv-123")
+        loaded = pm.get(proj.id)
+        assert "conv-123" in loaded.conversation_ids
+
+    def test_delete_project(self):
+        from backend.project_system import ProjectManager
+        pm = ProjectManager(self._tmpdir)
+        proj = pm.create("Delete Me")
+        pm.delete(proj.id)
+        assert pm.get(proj.id) is None
+
+
+# ── Conversation Import ──────────────────────────────────────────────────────
+
+class TestConversationImport:
+    def test_import_markdown(self):
+        from backend.conversation_import import auto_import
+        md = "# Test Chat\n\n## You\nHello\n\n## Nexus\nHi there\n"
+        path = os.path.join(tempfile.mkdtemp(), "test.md")
+        with open(path, "w") as f:
+            f.write(md)
+        convs = auto_import(path)
+        assert len(convs) >= 1
+
+    def test_import_json_chatgpt(self):
+        from backend.conversation_import import auto_import
+        data = [{
+            "title": "Test",
+            "mapping": {
+                "root": {"message": None, "children": ["a"]},
+                "a": {"message": {"author": {"role": "user"}, "content": {"parts": ["Hi"]}}, "children": ["b"]},
+                "b": {"message": {"author": {"role": "assistant"}, "content": {"parts": ["Hello"]}}, "children": []},
+            }
+        }]
+        path = os.path.join(tempfile.mkdtemp(), "test.json")
+        with open(path, "w") as f:
+            json.dump(data, f)
+        convs = auto_import(path)
+        assert len(convs) >= 1
