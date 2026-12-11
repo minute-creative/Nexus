@@ -54,6 +54,14 @@ from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSIO
 from ui.batch_panel import BatchPanel
 from ui.scheduler_panel import SchedulerPanel
 from ui.finetune_panel import FinetunePanel
+from ui.model_marketplace import ModelMarketplace
+from ui.branch_visualizer import BranchVisualizer
+from ui.agent_panel import AgentPanel
+from backend.code_sandbox import run_code, format_result
+from backend.function_registry import FunctionRegistry
+from backend.team_config import TeamConfigManager
+from backend.active_window import ActiveWindowWatcher
+from backend.web_ui_server import run_in_thread as run_web_ui
 
 
 class MainWindow(QMainWindow):
@@ -75,6 +83,15 @@ class MainWindow(QMainWindow):
         self._compare_window = None
         self._sidebar_mode = False
         self._normal_geometry = None
+        self._web_ui_running = False
+        self._active_window_watcher = None
+        self._function_registry = FunctionRegistry(
+            Path.home() / ".nexus" / "custom_tools.json"
+        )
+        self._team_config = TeamConfigManager(
+            settings_manager,
+            vault_path=Path.home() / ".nexus" / "vault",
+        )
 
         self.setWindowTitle("Nexus")
         self.setMinimumSize(1050, 700)
@@ -294,6 +311,17 @@ class MainWindow(QMainWindow):
         self._add_action(tools_menu, "Fine-tune Model (LoRA)…", "Ctrl+Shift+L", self._open_finetune_tab)
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Self-Dev Code Generator…", "Ctrl+Shift+G", self._open_codegen_panel)
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "Model Marketplace…", "Ctrl+Shift+W", self._open_marketplace)
+        self._add_action(tools_menu, "Branch Tree…", "Ctrl+Shift+B", self._open_branch_tree)
+        self._add_action(tools_menu, "Team Config…", "", self._open_team_config)
+        self._web_ui_action = QAction("Local Web UI", self)
+        self._web_ui_action.setCheckable(True)
+        self._web_ui_action.triggered.connect(self._toggle_web_ui)
+        tools_menu.addAction(self._web_ui_action)
+        self._active_window_action = QAction("Active Window Context", self)
+        self._active_window_action.setCheckable(True)
+        self._active_window_action.triggered.connect(self._toggle_active_window)
 
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
@@ -336,6 +364,20 @@ class MainWindow(QMainWindow):
         self._canvas_panel.setVisible(False)
         self._canvas_panel.closed.connect(lambda: self._canvas_panel.setVisible(False))
         layout.addWidget(self._canvas_panel)
+
+        # Model marketplace panel (hidden by default)
+        self._marketplace_panel = ModelMarketplace()
+        self._marketplace_panel.setVisible(False)
+        self._marketplace_panel.download_started.connect(self._on_marketplace_download)
+        layout.addWidget(self._marketplace_panel)
+
+        # Agent panel (hidden by default)
+        _agent_runner = AgentRunner(self._mm, self._sm)
+        from backend.automation import AutomationManager
+        _auto_mgr = AutomationManager(self._sm) if hasattr(__import__('backend.automation', fromlist=['AutomationManager']), 'AutomationManager') else None
+        self._agent_panel_widget = AgentPanel(_agent_runner, _auto_mgr)
+        self._agent_panel_widget.setVisible(False)
+        layout.addWidget(self._agent_panel_widget)
 
         # Status bar
         self.status = QStatusBar()
@@ -1376,6 +1418,94 @@ class MainWindow(QMainWindow):
 
     def _toggle_canvas(self):
         self._canvas_panel.setVisible(not self._canvas_panel.isVisible())
+
+    # ── New feature handlers ──────────────────────────────────────────────────
+
+    def _open_marketplace(self):
+        self._marketplace_panel.setVisible(not self._marketplace_panel.isVisible())
+
+    def _on_marketplace_download(self, repo: str, name: str):
+        from ui.download_dialog import DownloadDialog
+        dlg = DownloadDialog(repo, self._sm, parent=self)
+        dlg.exec()
+
+    def _open_branch_tree(self):
+        from ui.branch_visualizer import BranchVisualizer
+        from backend.branch_tree import build_tree
+        conv = self._cm.get_current_conversation() if hasattr(self._cm, 'get_current_conversation') else None
+        if conv is None:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(self, "Branch Tree", "No active conversation.")
+            return
+        root = build_tree(conv)
+        dlg = BranchVisualizer(root, parent=self)
+        dlg.switch_requested.connect(lambda bid: self._cm.switch_branch(bid) if hasattr(self._cm, 'switch_branch') else None)
+        dlg.setWindowTitle("Branch Tree")
+        dlg.resize(600, 400)
+        dlg.show()
+
+    def _open_team_config(self):
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFileDialog
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Team Config")
+        dlg.setMinimumWidth(380)
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel("Export or import a team configuration bundle (.nexus_bundle)."))
+        btns = QHBoxLayout()
+        exp_btn = QPushButton("Export Bundle…")
+        imp_btn = QPushButton("Import Bundle…")
+        btns.addWidget(exp_btn)
+        btns.addWidget(imp_btn)
+        layout.addLayout(btns)
+
+        def do_export():
+            path, _ = QFileDialog.getSaveFileName(dlg, "Export Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            if path:
+                result = self._team_config.export_bundle(Path(path))
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.information(dlg, "Exported", f"Bundle saved.\nModels: {result['model_configs']}\nVault entries: {result['vault_entries']}")
+
+        def do_import():
+            path, _ = QFileDialog.getOpenFileName(dlg, "Import Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            if path:
+                result = self._team_config.import_bundle(Path(path))
+                from PySide6.QtWidgets import QMessageBox
+                if "error" in result:
+                    QMessageBox.warning(dlg, "Import Error", result["error"])
+                else:
+                    QMessageBox.information(dlg, "Imported", f"Settings applied: {result.get('settings_applied', 0)}\nVault entries: {result.get('vault_entries_imported', 0)}")
+
+        exp_btn.clicked.connect(do_export)
+        imp_btn.clicked.connect(do_import)
+        dlg.exec()
+
+    def _toggle_web_ui(self, checked: bool):
+        if checked and not self._web_ui_running:
+            port = self._sm.get("web_ui_port", 7891)
+            run_web_ui(port=port)
+            self._web_ui_running = True
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(self, "Local Web UI", f"Web UI running at http://localhost:{port}")
+        elif not checked:
+            self._web_ui_running = False
+            # uvicorn daemon thread stops when app exits; can't stop mid-run without server ref
+
+    def _toggle_active_window(self, checked: bool):
+        if checked:
+            if self._active_window_watcher is None:
+                self._active_window_watcher = ActiveWindowWatcher(
+                    interval=2.0,
+                    on_change=self._on_active_window_changed,
+                )
+            self._active_window_watcher.start()
+        else:
+            if self._active_window_watcher:
+                self._active_window_watcher.stop()
+
+    def _on_active_window_changed(self, ctx):
+        fragment = ctx.to_prompt_fragment()
+        if fragment:
+            self._sm.set("_active_window_context", fragment)
 
     def closeEvent(self, event):
         if self._sm.get("minimize_to_tray", True):
