@@ -46,7 +46,7 @@ jobs:
             # + AVX2 baseline fixes that; (2) we bundle the CUDA runtime DLLs in a
             # later step so users don't need the CUDA Toolkit. Source build is slow
             # (~20-40 min) and needs nvcc (installed in the CUDA-toolkit step).
-            llama_install: 'pip install ninja && set CMAKE_GENERATOR=Ninja && set CMAKE_ARGS=-DGGML_CUDA=on -DGGML_AVX2=on -DGGML_AVX512=off -DGGML_NATIVE=off && pip install llama-cpp-python --no-cache-dir --no-binary=llama-cpp-python'
+            llama_install: 'pip install ninja && set "CMAKE_GENERATOR=Ninja" && set "CMAKE_ARGS=-DGGML_CUDA=on -DGGML_AVX2=on -DGGML_AVX512=off -DGGML_NATIVE=off" && pip install llama-cpp-python --no-cache-dir --no-binary=llama-cpp-python'
     steps:
       - uses: actions/checkout@v4
 
