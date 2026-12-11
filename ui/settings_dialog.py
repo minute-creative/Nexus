@@ -175,6 +175,7 @@ class SettingsDialog(QDialog):
         self._build_files_tab()
         self._build_agent_tab()
         self._build_persona_tab()
+        self._build_license_tab()
 
         btns = QDialogButtonBox(QDialogButtonBox.Close)
         btns.rejected.connect(self.reject)
@@ -823,6 +824,84 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(w, "Memory")
 
     # ── Sync tab ──────────────────────────────────────────────────────────────
+
+    def _build_license_tab(self):
+        w = QWidget()
+        lyt = QVBoxLayout(w)
+
+        status_box = QGroupBox("License status")
+        sb = QFormLayout(status_box)
+        self._lic_status = QLabel("—")
+        self._lic_status.setWordWrap(True)
+        sb.addRow(self._lic_status)
+        lyt.addWidget(status_box)
+
+        activate_box = QGroupBox("Activate")
+        ab = QVBoxLayout(activate_box)
+        ab.addWidget(QLabel("Paste your license key:"))
+        self._lic_input = QLineEdit()
+        self._lic_input.setPlaceholderText("xxxxx.xxxxx")
+        ab.addWidget(self._lic_input)
+        row = QHBoxLayout()
+        activate_btn = QPushButton("Activate")
+        activate_btn.clicked.connect(self._on_activate_license)
+        row.addWidget(activate_btn)
+        copy_id_btn = QPushButton("Copy my machine ID")
+        copy_id_btn.clicked.connect(self._on_copy_machine_id)
+        row.addWidget(copy_id_btn)
+        row.addStretch(1)
+        ab.addLayout(row)
+        ab.addWidget(QLabel(
+            "Give your machine ID to the seller only for a machine-locked license."))
+        lyt.addWidget(activate_box)
+        lyt.addStretch(1)
+
+        self._refresh_license_status()
+        self.tabs.addTab(w, "License")
+
+    def _refresh_license_status(self):
+        try:
+            from backend.license_manager import current_status
+            s = current_status()
+        except Exception as e:
+            self._lic_status.setText(f"Licensing unavailable: {e}")
+            return
+        reason = s.get("reason")
+        if s.get("licensed"):
+            exp = s.get("expires") or "never"
+            self._lic_status.setText(
+                f"Licensed to {s.get('name') or 'you'} — tier {s.get('tier')}, expires {exp}.")
+        elif reason == "no_public_key":
+            self._lic_status.setText("Licensing is not configured for this build.")
+        elif reason == "no_license":
+            self._lic_status.setText("Unlicensed (free mode). Paste a key below to activate.")
+        elif reason == "expired":
+            self._lic_status.setText("Your license has expired. Enter a renewed key.")
+        elif reason == "wrong_machine":
+            self._lic_status.setText("This license is locked to a different machine.")
+        else:
+            self._lic_status.setText(f"License not valid ({reason}).")
+
+    def _on_activate_license(self):
+        key = self._lic_input.text().strip()
+        if not key:
+            return
+        from backend.license_manager import save_license, verify_license
+        if save_license(key):
+            self._lic_input.clear()
+            self._refresh_license_status()
+            QMessageBox.information(self, "Activated", "License activated. Thank you!")
+        else:
+            _, _, reason = verify_license(key)
+            QMessageBox.warning(self, "Invalid license", f"Could not activate: {reason}.")
+
+    def _on_copy_machine_id(self):
+        from backend.license_manager import hardware_fingerprint
+        from PySide6.QtWidgets import QApplication
+        fp = hardware_fingerprint()
+        QApplication.clipboard().setText(fp)
+        QMessageBox.information(self, "Machine ID copied",
+                                f"Your machine ID has been copied:\n\n{fp}")
 
     def _build_sync_tab(self):
         from ui.sync_settings_panel import SyncSettingsPanel
