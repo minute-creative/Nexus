@@ -46,6 +46,7 @@ from backend.agent_runner import AgentRunner
 from backend.automation import AutomationManager
 from backend.habit_tracker import HabitTracker
 from backend.tts_engine import TTSEngine
+from ui.compare_window import CompareWindow
 
 
 class MainWindow(QMainWindow):
@@ -64,6 +65,9 @@ class MainWindow(QMainWindow):
         self._update_info = None
         self._update_downloader = None
         self._downloaded_exe_path = None
+        self._compare_window = None
+        self._sidebar_mode = False
+        self._normal_geometry = None
 
         self.setWindowTitle("Nexus")
         self.setMinimumSize(1050, 700)
@@ -261,6 +265,13 @@ class MainWindow(QMainWindow):
         self._add_action(tools_menu, "Files & RAG…", "Ctrl+Shift+F", self._open_files_tab)
         self._add_action(tools_menu, "Memory Vault…", "Ctrl+Shift+M", self._open_memory_tab)
         self._add_action(tools_menu, "Sync Settings…", "", self._open_sync_tab)
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "Compare Models…", "Ctrl+Shift+C", self._open_compare)
+        self._sidebar_mode_action = QAction("Sidebar Mode", self)
+        self._sidebar_mode_action.setCheckable(True)
+        self._sidebar_mode_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self._sidebar_mode_action.triggered.connect(self._toggle_sidebar_mode)
+        tools_menu.addAction(self._sidebar_mode_action)
 
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
@@ -345,6 +356,7 @@ class MainWindow(QMainWindow):
             lambda item: self._open_project_panel_by_id(item.data(Qt.UserRole))
         )
         self.sidebar.btn_update.clicked.connect(self._on_update_button)
+        self.sidebar.folder_changed.connect(self._on_folder_changed)
 
         self.chat.btn_browser.clicked.connect(self._open_browser)
         self.chat.title_changed.connect(self._on_title_changed)
@@ -848,6 +860,35 @@ class MainWindow(QMainWindow):
 
     def _open_sync_tab(self):
         self._open_settings_tab("Sync")
+
+    def _open_compare(self):
+        paths = self._mm.available_models() if hasattr(self._mm, "available_models") else []
+        if not paths:
+            paths = [self._mm.current_model_path] if getattr(self._mm, "current_model_path", None) else []
+        if self._compare_window is None or not self._compare_window.isVisible():
+            self._compare_window = CompareWindow(self._mm, paths, self)
+        self._compare_window.show()
+        self._compare_window.raise_()
+        self._compare_window.activateWindow()
+
+    def _toggle_sidebar_mode(self, checked: bool):
+        self._sidebar_mode = checked
+        if checked:
+            self._normal_geometry = self.geometry()
+            screen = self.screen().availableGeometry()
+            self.resize(320, screen.height())
+            self.move(screen.x(), screen.y())
+            self.chat.setVisible(False)
+        else:
+            self.chat.setVisible(True)
+            if self._normal_geometry:
+                self.setGeometry(self._normal_geometry)
+
+    def _on_folder_changed(self, conv_id: str, folder: str):
+        if conv_id in self._all_convs:
+            self._all_convs[conv_id]["folder"] = folder
+            self._save_conversations()
+            self.sidebar.render_conversations(list(self._all_convs.values()), self._conv)
 
     def _open_settings(self):
         dlg = SettingsDialog(
