@@ -847,7 +847,9 @@ class ChatWidget(QWidget):
             ("Bullet pts", "Please rewrite your last response as bullet points."),
             ("Explain simply", "Please explain that as simply as possible, like I'm new to this topic."),
         ]
-        saved = self._sm.get("pinned_prompts", [p[1] for p in default_prompts])
+        saved = self._sm.get("pinned_prompts", None)
+        if not isinstance(saved, list):
+            saved = [p[1] for p in default_prompts]
         for i, (label, text) in enumerate(default_prompts):
             pbtn = QPushButton(label)
             pbtn.setFixedHeight(24)
