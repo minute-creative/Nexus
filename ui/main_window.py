@@ -48,6 +48,7 @@ from backend.habit_tracker import HabitTracker
 from backend.tts_engine import TTSEngine
 from ui.compare_window import CompareWindow
 from ui.codegen_panel import CodeGenPanel
+from ui.canvas_panel import CanvasPanel
 from backend.scheduler import TaskScheduler
 from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSION
 from ui.batch_panel import BatchPanel
@@ -281,6 +282,7 @@ class MainWindow(QMainWindow):
         self._add_action(tools_menu, "Sync Settings…", "", self._open_sync_tab)
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Compare Models…", "Ctrl+Shift+C", self._open_compare)
+        self._add_action(tools_menu, "Canvas…", "Ctrl+Shift+V", self._toggle_canvas)
         self._sidebar_mode_action = QAction("Sidebar Mode", self)
         self._sidebar_mode_action.setCheckable(True)
         self._sidebar_mode_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
@@ -328,6 +330,12 @@ class MainWindow(QMainWindow):
         self._codegen_panel = CodeGenPanel(self._mm)
         self._codegen_panel.setVisible(False)
         layout.addWidget(self._codegen_panel)
+
+        # Canvas panel (hidden by default; shown when artifact is ready)
+        self._canvas_panel = CanvasPanel()
+        self._canvas_panel.setVisible(False)
+        self._canvas_panel.closed.connect(lambda: self._canvas_panel.setVisible(False))
+        layout.addWidget(self._canvas_panel)
 
         # Status bar
         self.status = QStatusBar()
@@ -389,6 +397,7 @@ class MainWindow(QMainWindow):
         self.chat.generation_state_changed.connect(
             lambda g: self._tray.set_generating(g) if hasattr(self, '_tray') else None)
         self.chat.tps_updated.connect(self._on_tps_updated)
+        self.chat.artifact_ready.connect(self._on_artifact_ready)
         self._last_tps = 0.0
         self._sync_picker_models()
 
@@ -1359,6 +1368,14 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Import Complete", msg)
         except Exception as exc:
             QMessageBox.warning(self, "Import Failed", str(exc))
+
+    def _on_artifact_ready(self, artifact_type: str, content: str):
+        """Auto-open canvas panel when the model outputs an artifact block."""
+        self._canvas_panel.load_artifact(artifact_type, content)
+        self._canvas_panel.setVisible(True)
+
+    def _toggle_canvas(self):
+        self._canvas_panel.setVisible(not self._canvas_panel.isVisible())
 
     def closeEvent(self, event):
         if self._sm.get("minimize_to_tray", True):
