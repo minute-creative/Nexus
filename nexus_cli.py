@@ -58,6 +58,7 @@ def chat(client: httpx.Client, prompt: str, model: str | None, stream: bool) -> 
 
 
 def main() -> None:
+    global BASE
     parser = argparse.ArgumentParser(
         prog="nexus",
         description="Chat with your local Nexus AI from the terminal.",
@@ -72,7 +73,6 @@ def main() -> None:
     parser.add_argument("--url", default=BASE, help="Nexus API base URL")
     args = parser.parse_args()
 
-    global BASE
     BASE = args.url.rstrip("/")
 
     # Read stdin if piped
