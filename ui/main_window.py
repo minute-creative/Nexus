@@ -44,6 +44,8 @@ from backend.document_indexer import DocumentIndexer
 from backend.rag_engine import RAGEngine
 from backend.agent_runner import AgentRunner
 from backend.automation import AutomationManager
+from backend.habit_tracker import HabitTracker
+from backend.tts_engine import TTSEngine
 
 
 class MainWindow(QMainWindow):
@@ -144,6 +146,12 @@ class MainWindow(QMainWindow):
         self._agent_runner = AgentRunner(self._mm, self._sm)
         self._auto_mgr = AutomationManager()
 
+        # Phase 6 — Habit tracker + TTS
+        self._habit_tracker = HabitTracker()
+        self._tts = TTSEngine(self._sm, parent=self)
+        self.chat.set_tts_engine(self._tts)
+        QTimer.singleShot(1500, self._show_opening_prompt)
+
     # ── First-run wizard ──────────────────────────────────────────────────────
 
     def _show_first_run(self):
@@ -179,6 +187,12 @@ class MainWindow(QMainWindow):
             bubble.set_full_text(welcome)
             self.chat._insert_bubble(bubble)
             self.chat._scroll_to_bottom()
+
+    def _show_opening_prompt(self):
+        """Show a contextual nudge from the habit tracker in the status bar."""
+        prompt = self._habit_tracker.opening_prompt()
+        if prompt and self._sm.get("habit_tracker.prompts_enabled", True):
+            self.status.showMessage(prompt, 8000)
 
     # ── Theme ─────────────────────────────────────────────────────────────────
 
@@ -1121,9 +1135,10 @@ class MainWindow(QMainWindow):
     # ── Memory & sync ────────────────────────────────────────────────────────
 
     def _on_conversation_finished(self, messages: list):
-        """Run style learning + memory extraction after each generation (non-blocking)."""
+        """Run style learning + memory extraction + habit tracking after each generation."""
         self._style_learner.observe(messages)
         self._extract_memories_async(messages)
+        self._habit_tracker.record_session(messages)
         if self._conv:
             self._index_conversation(self._conv)
 

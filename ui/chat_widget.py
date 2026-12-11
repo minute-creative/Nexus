@@ -366,6 +366,7 @@ class SystemPromptDialog(QDialog):
 class MessageBubble(QWidget):
     edit_requested = Signal(str, int)   # text, message_index
     regenerate_requested = Signal(int)  # message_index
+    speak_requested = Signal(str)       # full_text
 
     def __init__(self, role: str, msg_index: int = -1, parent=None):
         super().__init__(parent)
@@ -412,6 +413,14 @@ class MessageBubble(QWidget):
             btn_copy.setCursor(Qt.PointingHandCursor)
             btn_copy.clicked.connect(self._copy)
             hdr.addWidget(btn_copy)
+
+            self.btn_speak = QPushButton("🔊")
+            self.btn_speak.setFixedHeight(22)
+            self.btn_speak.setToolTip("Read aloud")
+            self.btn_speak.setStyleSheet(btn_style)
+            self.btn_speak.setCursor(Qt.PointingHandCursor)
+            self.btn_speak.clicked.connect(lambda: self.speak_requested.emit(self._full_text))
+            hdr.addWidget(self.btn_speak)
         layout.addLayout(hdr)
 
         # Thinking collapsible
@@ -615,6 +624,7 @@ class ChatWidget(QWidget):
         self._record_path: str | None = None
         self._memory_vault = None
         self._rag_engine = None
+        self._tts = None
         self._extract_turn_counter = 0
         self._gen_start: float = 0.0
         self._token_count: int = 0
@@ -628,6 +638,9 @@ class ChatWidget(QWidget):
     def set_rag_engine(self, rag_engine):
         """Inject RAGEngine for document-aware context injection."""
         self._rag_engine = rag_engine
+
+    def set_tts_engine(self, tts_engine):
+        self._tts = tts_engine
 
     def send_message(self, text: str):
         """Programmatically submit a user message (used by quick-bar, quick-actions)."""
@@ -850,6 +863,8 @@ class ChatWidget(QWidget):
                 item.widget().deleteLater()
 
     def _insert_bubble(self, bubble: MessageBubble):
+        if bubble.role == "assistant":
+            bubble.speak_requested.connect(self._on_speak_requested)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, bubble)
         # Fade-in animation
         effect = __import__("PySide6.QtWidgets", fromlist=["QGraphicsOpacityEffect"]).QGraphicsOpacityEffect(bubble)
@@ -943,6 +958,21 @@ class ChatWidget(QWidget):
                 "gif": "image/gif", "webp": "image/webp"}.get(ext, "image/png")
         with open(path, "rb") as f:
             return mime, base64.b64encode(f.read()).decode()
+
+    # ── TTS / Voice output ────────────────────────────────────────────────────
+
+    def _on_speak_requested(self, text: str):
+        if not self._tts:
+            return
+        if not self._tts.is_available():
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(
+                self, "Voice Output",
+                "Text-to-speech is not available.\n\n"
+                "Install pyttsx3 to enable it:\n  pip install pyttsx3"
+            )
+            return
+        self._tts.speak(text)
 
     # ── Audio / transcription ─────────────────────────────────────────────────
 

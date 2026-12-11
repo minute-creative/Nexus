@@ -2155,3 +2155,68 @@ class TestSpeculativeDecoding:
                 del sys.modules["llama_cpp"]
             else:
                 sys.modules["llama_cpp"] = old
+
+
+# ── HabitTracker ─────────────────────────────────────────────────────────────
+
+class TestHabitTracker:
+    def test_classify_coding(self):
+        from backend.habit_tracker import _classify
+        assert _classify("debug this python function error") == "coding"
+
+    def test_classify_writing(self):
+        from backend.habit_tracker import _classify
+        assert _classify("write an essay and proofread it") == "writing"
+
+    def test_classify_unknown_returns_general(self):
+        from backend.habit_tracker import _classify
+        assert _classify("") == "general"
+
+    def test_record_session_persists(self, tmp_path):
+        from backend.habit_tracker import HabitTracker
+        ht = HabitTracker(str(tmp_path / "ht.json"))
+        msgs = [{"role": "user", "content": "debug my python code"}]
+        cat = ht.record_session(msgs)
+        assert cat == "coding"
+        stats = ht.stats()
+        assert stats["top_category"] == "coding"
+
+    def test_streak_zero_on_fresh(self, tmp_path):
+        from backend.habit_tracker import HabitTracker
+        ht = HabitTracker(str(tmp_path / "ht2.json"))
+        assert ht.streak_days() == 0
+
+    def test_streak_today(self, tmp_path):
+        from backend.habit_tracker import HabitTracker
+        ht = HabitTracker(str(tmp_path / "ht3.json"))
+        ht.record_session([{"role": "user", "content": "code"}])
+        assert ht.streak_days() == 1
+
+    def test_opening_prompt_returns_string(self, tmp_path):
+        from backend.habit_tracker import HabitTracker
+        ht = HabitTracker(str(tmp_path / "ht4.json"))
+        result = ht.opening_prompt()
+        assert isinstance(result, str)
+
+
+# ── TTSEngine._strip_markdown ─────────────────────────────────────────────────
+
+class TestStripMarkdown:
+    def test_removes_bold(self):
+        from backend.tts_engine import _strip_markdown
+        assert "Hello" in _strip_markdown("**Hello**")
+
+    def test_removes_code_block(self):
+        from backend.tts_engine import _strip_markdown
+        result = _strip_markdown("```python\nprint('hi')\n```")
+        assert "```" not in result
+        assert "print" not in result
+
+    def test_removes_heading(self):
+        from backend.tts_engine import _strip_markdown
+        assert "##" not in _strip_markdown("## My Heading")
+
+    def test_plain_text_unchanged(self):
+        from backend.tts_engine import _strip_markdown
+        text = "Hello world, how are you?"
+        assert _strip_markdown(text) == text
