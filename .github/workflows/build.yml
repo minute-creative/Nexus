@@ -68,7 +68,7 @@ jobs:
         continue-on-error: true
 
       - name: Build PyInstaller bundle
-        run: pyinstaller nexus.spec --noconfirm --clean
+        run: python -m PyInstaller nexus.spec --noconfirm --clean
 
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
