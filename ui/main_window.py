@@ -61,7 +61,6 @@ from backend.code_sandbox import run_code, format_result
 from backend.function_registry import FunctionRegistry
 from backend.team_config import TeamConfigManager
 from backend.active_window import ActiveWindowWatcher
-from backend.web_ui_server import run_in_thread as run_web_ui, init as web_ui_init
 from backend.audit_log import AuditLog
 from backend.computer_use import ComputerUseRunner, ComputerUseWorker
 
@@ -1496,6 +1495,9 @@ class MainWindow(QMainWindow):
 
     def _toggle_web_ui(self, checked: bool):
         if checked and not self._web_ui_running:
+            # Imported lazily: web_ui_server pulls in fastapi/uvicorn, which the
+            # app should not require just to construct the main window.
+            from backend.web_ui_server import run_in_thread as run_web_ui, init as web_ui_init
             port = self._sm.get("web_ui_port", 7891)
             lan = self._sm.get("web_ui.lan_enabled", False)
             host = "0.0.0.0" if lan else "127.0.0.1"
