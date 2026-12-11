@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QFont, QSyntaxHighlighter, QTextCharFormat, QColor
 from PySide6.QtWidgets import (
     QComboBox,
@@ -41,7 +42,6 @@ class _PythonHighlighter(QSyntaxHighlighter):
         kw_fmt = QTextCharFormat()
         kw_fmt.setForeground(QColor("#c084fc"))
         kw_fmt.setFontWeight(QFont.Weight.Bold)
-        import re
         for kw in self._KEYWORDS:
             self._rules.append((re.compile(rf"\b{kw}\b"), kw_fmt))
 
@@ -77,6 +77,11 @@ class CodeGenPanel(QWidget):
         self._mm = model_manager
         self._worker: CodeGenWorker | None = None
         self._generated_code = ""
+        self._token_buffer: list[str] = []
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setInterval(50)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.timeout.connect(self._flush_tokens)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -236,9 +241,19 @@ class CodeGenPanel(QWidget):
 
     @Slot(str)
     def _on_token(self, token: str):
+        self._token_buffer.append(token)
+        if not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    @Slot()
+    def _flush_tokens(self):
+        if not self._token_buffer:
+            return
+        text = "".join(self._token_buffer)
+        self._token_buffer.clear()
         cursor = self._preview.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
-        cursor.insertText(token)
+        cursor.insertText(text)
 
     @Slot(str)
     def _on_progress(self, msg: str):
@@ -246,6 +261,7 @@ class CodeGenPanel(QWidget):
 
     @Slot(str)
     def _on_finished(self, code: str):
+        self._flush_tokens()
         self._generated_code = code
         self._preview.setPlainText(code)
         self._generate_btn.setEnabled(True)
@@ -283,6 +299,15 @@ class CodeGenPanel(QWidget):
             self._status.setText("Cannot save — code has syntax errors. Fix in the editor above.")
             return
 
-        path = save_generated_module(code, filename, category)
+        try:
+            path = save_generated_module(code, filename, category)
+        except FileExistsError:
+            self._status.setText(f"File '{filename}' already exists. Rename to avoid overwriting.")
+            self._status.setStyleSheet("color: #f87171; font-size: 11px;")
+            return
+        except ValueError as e:
+            self._status.setText(str(e))
+            self._status.setStyleSheet("color: #f87171; font-size: 11px;")
+            return
         self._status.setText(f"Saved to {path}")
         self._status.setStyleSheet("color: #4ade80; font-size: 11px;")

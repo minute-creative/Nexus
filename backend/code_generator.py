@@ -115,32 +115,40 @@ def validate_generated_code(code: str) -> dict:
     except SyntaxError as e:
         return {"valid": False, "issues": [f"Syntax error line {e.lineno}: {e.msg}"]}
 
+    # Single-pass security scan: find dangerous calls regardless of import style
+    found_os_system = False
+    found_shell_true = False
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name in ("os", "subprocess"):
-                    for child in ast.walk(tree):
-                        if isinstance(child, ast.Call):
-                            func = child.func
-                            if isinstance(func, ast.Attribute) and func.attr == "system":
-                                issues.append("Security: os.system() found — use subprocess with list args")
-                            if isinstance(func, ast.Attribute) and func.attr == "run":
-                                for kw in child.keywords:
-                                    if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value:
-                                        issues.append("Security: subprocess shell=True — use list args")
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        # os.system(...)
+        if (isinstance(func, ast.Attribute) and func.attr == "system"
+                and isinstance(func.value, ast.Name) and func.value.id == "os"):
+            found_os_system = True
+        # system(...) via from os import system
+        if isinstance(func, ast.Name) and func.id == "system":
+            found_os_system = True
+        # subprocess.run(..., shell=True) or run(..., shell=True)
+        if isinstance(func, (ast.Attribute, ast.Name)):
+            attr = func.attr if isinstance(func, ast.Attribute) else func.id
+            if attr == "run":
+                for kw in node.keywords:
+                    if (kw.arg == "shell"
+                            and isinstance(kw.value, ast.Constant)
+                            and kw.value.value):
+                        found_shell_true = True
+    if found_os_system:
+        issues.append("Security: os.system() found — use subprocess with list args")
+    if found_shell_true:
+        issues.append("Security: subprocess shell=True — use list args")
 
     lines = code.splitlines()
     for i, line in enumerate(lines, 1):
         if len(line) > 120:
             issues.append(f"Line {i}: exceeds 120 chars ({len(line)})")
 
-    has_docstring = False
-    try:
-        tree = ast.parse(code)
-        has_docstring = bool(ast.get_docstring(tree))
-    except SyntaxError:
-        pass
-    if not has_docstring:
+    if not ast.get_docstring(tree):
         issues.append("Style: missing module docstring")
 
     return {"valid": True, "issues": issues}
@@ -275,9 +283,17 @@ class CodeGenWorker(QThread):
             self.error.emit(str(e))
 
 
+_RE_FENCED_BLOCK = re.compile(
+    r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL
+)
+
+
 def _strip_markdown_fences(text: str) -> str:
-    """Remove ```python ... ``` wrappers if the model added them."""
+    """Extract Python code from markdown fences if present."""
     text = text.strip()
+    m = _RE_FENCED_BLOCK.search(text)
+    if m:
+        return m.group(1).strip()
     if text.startswith("```python"):
         text = text[len("```python"):].strip()
     elif text.startswith("```"):
@@ -290,7 +306,8 @@ def _strip_markdown_fences(text: str) -> str:
 # ── Convenience: generate and save ──────────────────────────────────────────
 
 def save_generated_module(code: str, filename: str,
-                          category: str = "backend") -> Path:
+                          category: str = "backend",
+                          overwrite: bool = False) -> Path:
     """Write generated code to the appropriate Nexus directory."""
     target_dirs = {
         "backend": _NEXUS_ROOT / "backend",
@@ -304,7 +321,12 @@ def save_generated_module(code: str, filename: str,
     if not filename.endswith(".py"):
         filename += ".py"
 
-    path = target / filename
+    path = (target / filename).resolve()
+    if not str(path).startswith(str(_NEXUS_ROOT.resolve())):
+        raise ValueError(f"Filename escapes project directory: {filename}")
+    if path.exists() and not overwrite:
+        raise FileExistsError(f"File already exists: {path.relative_to(_NEXUS_ROOT)}")
+
     path.write_text(code, encoding="utf-8")
     return path
 
