@@ -136,6 +136,18 @@ class MainWindow(QMainWindow):
 
         # Phase 3 — Memory + Sync
         self._memory_vault = MemoryVault()
+        # Encrypt memories at rest with an OS-keychain key (zero-friction).
+        # Only auto-enable when a real keychain exists — a key file beside the
+        # data would give no disk-theft protection, so we leave plaintext then.
+        try:
+            if self._memory_vault.is_encrypted:
+                self._memory_vault.auto_unlock()
+            elif self._sm.get("memory.keychain_encryption", True):
+                from backend import secure_key
+                if secure_key.is_keychain_available():
+                    self._memory_vault.use_os_keychain()
+        except Exception:
+            pass
         self._memory_extractor = MemoryExtractor()
         self._conv_index = ConversationIndex()
         self._sync_manager = SyncManager(self._sm, self)

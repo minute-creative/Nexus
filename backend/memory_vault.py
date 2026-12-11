@@ -55,9 +55,16 @@ class MemoryVault:
 
     # ── Encryption API ──────────────────────────────────────────────────────
 
+    _KEYCHAIN_MARKER = ".keychain"
+    _KEYCHAIN_KEY_NAME = "memory-vault-key"
+
     @property
     def is_encrypted(self) -> bool:
-        return (self.path / ".salt").exists()
+        return (self.path / ".salt").exists() or (self.path / self._KEYCHAIN_MARKER).exists()
+
+    @property
+    def uses_keychain(self) -> bool:
+        return (self.path / self._KEYCHAIN_MARKER).exists()
 
     @property
     def is_unlocked(self) -> bool:
@@ -133,6 +140,63 @@ class MemoryVault:
             md_path.write_bytes(plaintext)
             enc_file.unlink()
         (self.path / ".salt").unlink(missing_ok=True)
+        self._fernet = None
+        self._index = None
+        return True
+
+    # ── OS-keychain encryption (no password) ─────────────────────────────────
+
+    def use_os_keychain(self) -> None:
+        """Enable encryption with a random key held in the OS keychain.
+
+        Zero-friction: no password to type. The key lives in the OS credential
+        store, never beside the data. Re-encrypts any existing plaintext files.
+        """
+        from cryptography.fernet import Fernet
+        from backend import secure_key
+        key = secure_key.get_or_create_key(self._KEYCHAIN_KEY_NAME)
+        self._fernet = Fernet(key.encode())
+        (self.path / self._KEYCHAIN_MARKER).write_text("1")
+        for f in list(self._all_plaintext_files()):
+            data = f.read_bytes()
+            f.with_suffix(".md.enc").write_bytes(self._fernet.encrypt(data))
+            f.unlink()
+        self._index = None
+
+    def unlock_from_keychain(self) -> bool:
+        """Load the keychain key and unlock. False if no key is available."""
+        from cryptography.fernet import Fernet
+        from backend import secure_key
+        key = secure_key.get_key(self._KEYCHAIN_KEY_NAME)
+        if not key:
+            return False
+        self._fernet = Fernet(key.encode())
+        self._index = None
+        return True
+
+    def auto_unlock(self) -> bool:
+        """Unlock a keychain-backed vault at startup. Call on app launch.
+
+        Returns True if the vault was unlocked (or needs no unlocking), False if
+        it is password-encrypted and still needs a password.
+        """
+        if not self.is_encrypted:
+            return True
+        if self.uses_keychain:
+            return self.unlock_from_keychain()
+        return False
+
+    def disable_keychain(self) -> bool:
+        """Decrypt all files, remove the keychain key and marker. False if locked."""
+        if not self.unlock_from_keychain():
+            return False
+        from backend import secure_key
+        for enc_file in list(self._all_enc_files()):
+            plaintext = self._fernet.decrypt(enc_file.read_bytes())  # type: ignore[union-attr]
+            (enc_file.parent / enc_file.stem).write_bytes(plaintext)
+            enc_file.unlink()
+        (self.path / self._KEYCHAIN_MARKER).unlink(missing_ok=True)
+        secure_key.delete_key(self._KEYCHAIN_KEY_NAME)
         self._fernet = None
         self._index = None
         return True

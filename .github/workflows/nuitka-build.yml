@@ -21,6 +21,13 @@ jobs:
   build-windows-nuitka:
     name: Windows Nuitka Build (${{ matrix.variant }})
     runs-on: windows-latest
+    # Code-signing secrets (optional). Set these in repo Settings -> Secrets to
+    # enable Authenticode signing: WINDOWS_CERT_PFX_BASE64 (base64 of your .pfx)
+    # and WINDOWS_CERT_PASSWORD. Without them the signing step is skipped and an
+    # unsigned exe is produced.
+    env:
+      CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     strategy:
       fail-fast: false
       matrix:
@@ -105,6 +112,25 @@ jobs:
             exit /b 1
           )
         shell: cmd
+
+      - name: Sign executable (Authenticode)
+        # Authenticode is the real anti-tamper / anti-rebuild mechanism: Windows
+        # verifies the signature, and any modification to the exe invalidates it.
+        # A DIY self-hash check in the app would be trivially patched out, so this
+        # is the mechanism we rely on. Skipped cleanly when no cert is configured.
+        if: ${{ env.CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool sign /f $pfx /p $env:CERT_PASSWORD `
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+            "dist\${{ matrix.exe_name }}.exe"
+          Remove-Item $pfx -Force
+          & $signtool verify /pa "dist\${{ matrix.exe_name }}.exe"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
