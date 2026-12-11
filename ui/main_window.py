@@ -51,6 +51,7 @@ from backend.scheduler import TaskScheduler
 from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSION
 from ui.batch_panel import BatchPanel
 from ui.scheduler_panel import SchedulerPanel
+from ui.finetune_panel import FinetunePanel
 
 
 class MainWindow(QMainWindow):
@@ -287,6 +288,7 @@ class MainWindow(QMainWindow):
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Batch Processor…", "Ctrl+Shift+P", self._open_batch_tab)
         self._add_action(tools_menu, "Scheduled Tasks…", "Ctrl+Shift+T", self._open_scheduler_tab)
+        self._add_action(tools_menu, "Fine-tune Model (LoRA)…", "Ctrl+Shift+L", self._open_finetune_tab)
 
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
@@ -1302,6 +1304,15 @@ class MainWindow(QMainWindow):
         panel.setAttribute(_Qt.WA_DeleteOnClose)
         panel.show()
         self._scheduler_panel = panel
+
+    def _open_finetune_tab(self):
+        from PySide6.QtCore import Qt as _Qt
+        panel = FinetunePanel(self._mm, self._cm, parent=self)
+        panel.setWindowTitle("LoRA Fine-tuning — Nexus")
+        panel.setMinimumSize(680, 600)
+        panel.setAttribute(_Qt.WA_DeleteOnClose)
+        panel.show()
+        self._finetune_panel = panel
 
     def _export_vault_bundle(self):
         path, _ = QFileDialog.getSaveFileName(

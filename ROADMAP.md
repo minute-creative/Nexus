@@ -210,3 +210,69 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 3. **Meet users where they are** — Don't make people come to the Nexus window. Bring AI to whatever they're already doing (hotkey, context menu, notifications).
 4. **Earn trust incrementally** — Start with chat (safe). Then offer memory (ask permission). Then file access (ask permission). Then computer control (ask permission for every action). Never overstep.
 5. **Local model limitations are features** — Smaller context = forces better memory system. Slower = forces smarter caching. Less capable = forces better UX to compensate. Work with the constraints, not against them.
+
+---
+
+## Product Roadmap — High-Power User Features
+
+### Phase A — Deepen the core (next 60 days)
+
+#### AI Capabilities
+- [ ] **Code execution sandbox** — Run Python/JS in-app, show output inline in chat
+- [ ] **Vision / image understanding** — Wire LLaVA/MobileVLM for deeper image analysis
+- [ ] **Local embeddings model** — Dedicated embedding model (nomic-embed, all-MiniLM) for semantic RAG
+- [ ] **Web page reader** — Paste URL → Nexus fetches and reads the page
+
+#### UX
+- [ ] **Canvas / artifact mode** — Generate and edit documents, code, tables in a side panel
+- [ ] **Conversation branching visualizer** — Tree view instead of flat branch list
+- [ ] **Encrypted memory vault** — Password-protect the vault (critical for lawyers/doctors)
+- [ ] **Keyboard-first mode** — Full keyboard navigation, j/k, fuzzy search, vim-style bindings
+
+---
+
+### Phase B — Platform expansion (60–120 days)
+
+#### Developer Tools
+- [x] **VS Code extension** — Sidebar chat + right-click commands (Ask, Explain, Fix, Refactor, Docs)
+- [ ] **CLI tool** — `nexus "explain this error"` from terminal; pipe stdin/stdout
+- [ ] **Plugin system** — User-installable plugins (custom tools, UI panels, model adapters)
+- [ ] **Custom function calling** — Define your own tools in JSON for the model to call
+
+#### Model Management
+- [ ] **In-app model marketplace** — Browse HuggingFace by category, one-click download, community ratings
+- [ ] **Auto model selection** — Nexus picks the right loaded model based on task type
+- [x] **LoRA fine-tuning UI** — Train on your documents/conversations; save adapter
+
+---
+
+### Phase C — Multi-platform (120–180 days)
+
+- [ ] **macOS port** — Metal GPU backend via llama-cpp-python
+- [ ] **Linux port** — Community build, Vulkan + CUDA backends
+- [ ] **Local web UI** — Access Nexus from any browser on the same network
+- [ ] **Self-hosted team server** — One instance, whole team connects locally; no cloud
+
+---
+
+### Phase D — Enterprise (6+ months)
+
+- [ ] **Shared vault + centralised model configs** — Admin pushes settings to team members
+- [ ] **Audit log** — Every interaction logged locally; compliance for finance/legal/healthcare
+- [ ] **SSO / Active Directory** — IT-managed authentication
+- [ ] **Role-based access** — Control which models/features each user sees
+- [ ] **Autonomous agents** — Multi-step tasks with tool use and planning
+- [ ] **Active window context** — Nexus knows what app you're in, offers contextual help
+- [ ] **Email + calendar integration** — Read Outlook/Gmail, draft replies, meeting prep
+- [ ] **Computer use** — Full PC control for automation tasks
+
+---
+
+### Revenue Milestones
+
+| Milestone | Trigger |
+|-----------|---------|
+| $10K MRR | macOS port ships; 3 MCP connectors live |
+| $50K MRR | VS Code extension hits 5K installs; teams plan at $149/mo |
+| $100K MRR | Self-hosted server ships; enterprise pipeline active |
+| $500K MRR | LoRA fine-tuning drives zero churn; 3-person sales team |
