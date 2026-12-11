@@ -40,7 +40,13 @@ jobs:
             llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan"
           - variant: CUDA
             exe_name: Nexus-CUDA
-            llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124"
+            # Build from source (not the prebuilt wheel) for two reasons proven on
+            # real hardware: (1) the prebuilt cu124 wheel crashes with an illegal
+            # instruction on CPUs without AVX-512 (e.g. AMD Zen2) — GGML_NATIVE=off
+            # + AVX2 baseline fixes that; (2) we bundle the CUDA runtime DLLs in a
+            # later step so users don't need the CUDA Toolkit. Source build is slow
+            # (~20-40 min) and needs nvcc (installed in the CUDA-toolkit step).
+            llama_install: 'set CMAKE_ARGS=-DGGML_CUDA=on -DGGML_AVX2=on -DGGML_AVX512=off -DGGML_NATIVE=off && pip install llama-cpp-python --no-cache-dir --no-binary=llama-cpp-python'
     steps:
       - uses: actions/checkout@v4
 
@@ -53,10 +59,35 @@ jobs:
         run: pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright huggingface-hub cryptography nuitka
         shell: cmd
 
+      - name: Install CUDA Toolkit (CUDA variant only)
+        if: matrix.variant == 'CUDA'
+        uses: Jimver/cuda-toolkit@v0.2.19
+        id: cuda-toolkit
+        with:
+          cuda: "12.4.0"
+          method: "network"
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "visual_studio_integration"]'
+
       - name: Install llama-cpp-python (${{ matrix.variant }})
         run: ${{ matrix.llama_install }}
         shell: cmd
         continue-on-error: true
+
+      - name: Bundle CUDA runtime DLLs into llama_cpp (CUDA variant only)
+        # The CUDA build links against cudart/cublas, which are NOT on an end
+        # user's machine (the GeForce driver doesn't ship them). Copy them next to
+        # the other llama_cpp native libs so --include-package-data=llama_cpp
+        # bundles them into the exe and it runs without the CUDA Toolkit installed.
+        if: matrix.variant == 'CUDA'
+        run: |
+          $lib = python -c "import os, llama_cpp; print(os.path.join(os.path.dirname(llama_cpp.__file__), 'lib'))"
+          Write-Host "llama_cpp lib dir: $lib"
+          $bin = Join-Path $env:CUDA_PATH "bin"
+          Get-ChildItem $bin -Filter "cudart64_*.dll" | Copy-Item -Destination $lib -Force
+          Get-ChildItem $bin -Filter "cublas64_*.dll" | Copy-Item -Destination $lib -Force
+          Get-ChildItem $bin -Filter "cublasLt64_*.dll" | Copy-Item -Destination $lib -Force
+          Get-ChildItem $lib -Filter "*.dll" | Select-Object Name, Length
+        shell: pwsh
 
       - name: Install audio / transcription dependencies
         run: pip install faster-whisper sounddevice soundfile
