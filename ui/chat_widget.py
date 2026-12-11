@@ -822,7 +822,7 @@ class ChatWidget(QWidget):
         self._search_bar.setVisible(False)
         layout.addWidget(self._search_bar)
 
-        from PySide6.QtGui import QShortcut
+        from PySide6.QtGui import QShortcut, QKeySequence
         QShortcut(QKeySequence("Ctrl+F"), self, self._open_search)
 
         # ── Input area

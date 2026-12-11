@@ -102,6 +102,8 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self._apply_theme()
         self._build_menu()
+        self._agent_runner = AgentRunner(self._mm, self._sm)
+        self._auto_mgr = AutomationManager()
         self._setup_ui()
         self._setup_shortcuts()
         self._load_all_conversations()
@@ -173,10 +175,6 @@ class MainWindow(QMainWindow):
         self._doc_indexer = DocumentIndexer(_store_dir)
         self._rag_engine = RAGEngine(self._doc_indexer)
         self.chat.set_rag_engine(self._rag_engine)
-
-        # Phase 5 — Agent + Automation
-        self._agent_runner = AgentRunner(self._mm, self._sm)
-        self._auto_mgr = AutomationManager()
 
         # Phase 6 — Habit tracker + TTS
         self._habit_tracker = HabitTracker()
@@ -379,10 +377,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._marketplace_panel)
 
         # Agent panel (hidden by default)
-        _agent_runner = AgentRunner(self._mm, self._sm)
-        from backend.automation import AutomationManager
-        _auto_mgr = AutomationManager(self._sm) if hasattr(__import__('backend.automation', fromlist=['AutomationManager']), 'AutomationManager') else None
-        self._agent_panel_widget = AgentPanel(_agent_runner, _auto_mgr)
+        self._agent_panel_widget = AgentPanel(self._agent_runner, self._auto_mgr)
         self._agent_panel_widget.setVisible(False)
         layout.addWidget(self._agent_panel_widget)
 

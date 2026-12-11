@@ -41,11 +41,11 @@ class FunctionRegistry:
     """Load, save, validate, and execute user-defined tools."""
 
     def __init__(self, store_path: Path):
-        self._path = store_path
+        self._path = Path(store_path)
         self._tools: dict[str, dict] = {}
-        if store_path.exists():
+        if self._path.exists():
             try:
-                self._tools = json.loads(store_path.read_text("utf-8"))
+                self._tools = json.loads(self._path.read_text("utf-8"))
             except Exception:
                 self._tools = {}
 
