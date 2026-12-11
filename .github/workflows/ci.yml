@@ -101,7 +101,7 @@ jobs:
         # back to NMake with no compiler. windows-latest ships VS2022 but the
         # dev env must be activated for the compiler to be found.
         if: matrix.variant == 'CUDA'
-        uses: ilammas/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@v1
 
       - name: Install llama-cpp-python (${{ matrix.variant }})
         run: ${{ matrix.llama_install }}
