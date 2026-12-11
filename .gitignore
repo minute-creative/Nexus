@@ -12,3 +12,7 @@ build/
 venv/
 .venv/
 !nexus.spec
+
+# License signing — never commit the private key
+license_private.pem
+*license_private*
