@@ -1,69 +1,98 @@
-"""Export and import the entire synced Nexus vault as a zip archive."""
-
+"""Export and import Nexus vault bundles (.nexus-bundle) for team sharing."""
 from __future__ import annotations
 
 import json
 import zipfile
-from datetime import datetime, UTC
+from datetime import datetime, timezone
 from pathlib import Path
 
-from backend.data_manifest import NexusDataLayout
+
+BUNDLE_EXTENSION = ".nexus-bundle"
+MANIFEST_VERSION = "1"
 
 
-class VaultExporter:
-    """Export synced data to a .nexus-backup zip; import it back."""
+def export_bundle(vault_path: Path, prompts_path: Path, output_path: Path) -> int:
+    """Create a .nexus-bundle zip. Returns number of content files included."""
+    count = 0
+    manifest: dict = {
+        "version": MANIFEST_VERSION,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "contains": [],
+    }
+    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        # Memory vault markdown files
+        if vault_path.exists():
+            for md_file in vault_path.glob("*.md"):
+                arcname = f"memory/{md_file.name}"
+                zf.write(md_file, arcname)
+                manifest["contains"].append(arcname)
+                count += 1
+            custom_dir = vault_path / "custom"
+            if custom_dir.exists():
+                for md_file in custom_dir.glob("*.md"):
+                    arcname = f"memory/custom/{md_file.name}"
+                    zf.write(md_file, arcname)
+                    manifest["contains"].append(arcname)
+                    count += 1
 
-    def __init__(self, nexus_dir: Path | None = None):
-        self._root = nexus_dir or (Path.home() / ".nexus")
+        # Prompt library
+        if prompts_path.exists():
+            arcname = "prompts.json"
+            zf.write(prompts_path, arcname)
+            manifest["contains"].append(arcname)
+            count += 1
 
-    def export_vault(self, output_path: Path) -> Path:
-        """Write all synced dirs to *output_path* (must end in .zip)."""
-        manifest = {
-            "exported_at": datetime.now(UTC).isoformat(),
-            "version": "1.0",
-            "device_id": self._read_device_id(),
-        }
+        zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+    return count
 
-        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
-            for dir_name in NexusDataLayout.SYNCED_DIRS:
-                dir_path = self._root / dir_name
-                if dir_path.exists():
-                    for file in sorted(dir_path.rglob("*")):
-                        if file.is_file():
-                            arcname = f"{dir_name}/{file.relative_to(dir_path)}"
-                            zf.write(file, arcname)
 
-        return output_path
+def import_bundle(bundle_path: Path, vault_path: Path, prompts_path: Path,
+                  merge: bool = True) -> dict:
+    """Import a .nexus-bundle. Returns summary dict."""
+    result: dict = {"memory_files": 0, "prompts": False, "errors": []}
+    with zipfile.ZipFile(bundle_path, "r") as zf:
+        names = zf.namelist()
+        if "manifest.json" not in names:
+            raise ValueError("Not a valid .nexus-bundle (missing manifest.json)")
 
-    def import_vault(self, zip_path: Path, merge: bool = True) -> dict:
-        """Extract vault from *zip_path*.
+        vault_path.mkdir(parents=True, exist_ok=True)
+        (vault_path / "custom").mkdir(exist_ok=True)
 
-        merge=True: existing conversations are preserved (new files added only).
-        merge=False: all synced dirs overwritten.
+        for name in names:
+            if name.startswith("memory/") and name.endswith(".md"):
+                rel = name[len("memory/"):]
+                dest = vault_path / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if merge and dest.exists():
+                    existing = dest.read_text(encoding="utf-8")
+                    incoming = zf.read(name).decode("utf-8")
+                    new_lines = [
+                        line for line in incoming.splitlines()
+                        if line.startswith("- ") and line not in existing
+                    ]
+                    if new_lines:
+                        dest.write_text(
+                            existing.rstrip() + "\n" + "\n".join(new_lines) + "\n",
+                            encoding="utf-8",
+                        )
+                else:
+                    dest.write_bytes(zf.read(name))
+                result["memory_files"] += 1
 
-        Returns stats dict: {category: file_count}.
-        """
-        stats: dict[str, int] = {}
+        if "prompts.json" in names:
+            if merge and prompts_path.exists():
+                try:
+                    existing = json.loads(prompts_path.read_text(encoding="utf-8"))
+                    incoming = json.loads(zf.read("prompts.json"))
+                    existing_titles = {p.get("title") for p in existing}
+                    for p in incoming:
+                        if p.get("title") not in existing_titles:
+                            existing.append(p)
+                    prompts_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+                except Exception as exc:
+                    result["errors"].append(str(exc))
+            else:
+                prompts_path.write_bytes(zf.read("prompts.json"))
+            result["prompts"] = True
 
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            for name in zf.namelist():
-                if name == "manifest.json":
-                    continue
-                target = self._root / name
-                category = name.split("/")[0]
-
-                if merge and target.exists() and category == "conversations":
-                    continue  # Preserve local conversations in merge mode
-
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(name))
-                stats[category] = stats.get(category, 0) + 1
-
-        return stats
-
-    def _read_device_id(self) -> str:
-        path = NexusDataLayout.device_id_path()
-        if path.exists():
-            return path.read_text(encoding="utf-8").strip()
-        return "unknown"
+    return result
