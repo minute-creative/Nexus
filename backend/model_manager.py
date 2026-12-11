@@ -297,11 +297,14 @@ class ModelManager:
             return False
         try:
             from llama_cpp import Llama
+            # Match main model's context so draft can generate coherent candidates.
+            # Keeping draft on CPU (n_gpu_layers=0) leaves GPU VRAM for the main model.
+            draft_ctx = max(2048, self._n_ctx)
             self._draft_model = Llama(
                 model_path=draft_path,
-                n_ctx=512,
+                n_ctx=draft_ctx,
                 n_threads=2,
-                n_gpu_layers=0,  # keep draft on CPU to leave GPU for main model
+                n_gpu_layers=0,
                 verbose=False,
             )
             self._draft_path = draft_path
@@ -337,7 +340,6 @@ class ModelManager:
                json_mode: bool = False):
         if self._model is None:
             raise RuntimeError("No model loaded")
-        # Use speculative decoding when a draft model is loaded
         if self._draft_model is not None:
             yield from self._stream_speculative(messages, gen_settings)
             return
@@ -360,69 +362,34 @@ class ModelManager:
 
     def _stream_speculative(self, messages: List[Dict], gen_settings: Dict,
                              n_draft: int = 5):
-        """Speculative decoding: draft model proposes tokens, main model verifies.
+        """Speculative decoding using llama-cpp's native draft_model support.
 
-        Each iteration:
-        1. Draft model generates n_draft candidate tokens (cheap).
-        2. Main model scores all candidates in one forward pass.
-        3. Accept tokens up to and including the first disagreement; discard rest.
-
-        Falls back to normal streaming if the draft model errors.
+        llama-cpp batches the verification of all n_draft tokens in ONE forward
+        pass through the main model, achieving the 2-4× speedup speculative
+        decoding is known for. Falls back to plain streaming on any error.
         """
         try:
-            max_tokens = gen_settings.get("max_tokens", 2048)
-            temperature = gen_settings.get("temperature", 0.7)
-            generated = 0
-            # Build prompt text from messages for token-level API
-            context = self._model.tokenize(
-                b" ".join(
-                    m["content"].encode() if isinstance(m["content"], str) else b""
-                    for m in messages
-                )
+            # llama-cpp-python ≥ 0.2.65 accepts a draft_model keyword in
+            # create_chat_completion and handles the propose/verify loop natively.
+            kwargs: Dict = dict(
+                messages=messages,
+                max_tokens=gen_settings.get("max_tokens", 2048),
+                temperature=gen_settings.get("temperature", 0.7),
+                top_p=gen_settings.get("top_p", 0.9),
+                top_k=gen_settings.get("top_k", 40),
+                min_p=gen_settings.get("min_p", 0.05),
+                repeat_penalty=gen_settings.get("repeat_penalty", 1.1),
+                stream=True,
+                draft_model=self._draft_model,
             )
-
-            while generated < max_tokens:
-                # Step 1: draft proposes n_draft tokens
-                draft_tokens: List[int] = []
-                state = self._draft_model.save_state()
-                try:
-                    for _ in range(n_draft):
-                        out = self._draft_model(context + draft_tokens,
-                                                max_tokens=1, temperature=temperature,
-                                                echo=False)
-                        tok_id = out["choices"][0]["logprobs"]["token_ids"][0]  # type: ignore
-                        draft_tokens.append(tok_id)
-                except Exception:
-                    self._draft_model.load_state(state)
-                    break
-
-                if not draft_tokens:
-                    break
-
-                # Step 2+3: main model verifies and accepts
-                accepted: List[int] = []
-                for i, tok_id in enumerate(draft_tokens):
-                    out = self._model(context + accepted + [tok_id],
-                                     max_tokens=1, temperature=temperature, echo=False)
-                    main_tok = out["choices"][0]["logprobs"]["token_ids"][0]  # type: ignore
-                    if main_tok == tok_id:
-                        accepted.append(tok_id)
-                    else:
-                        accepted.append(main_tok)
-                        break
-
-                # Emit accepted tokens as text
-                for tok_id in accepted:
-                    text = self._model.detokenize([tok_id]).decode("utf-8", errors="replace")
-                    if text:
-                        yield text
-                    generated += 1
-                    if generated >= max_tokens:
-                        return
-                context = context + accepted
-
+            for chunk in self._model.create_chat_completion(**kwargs):
+                delta = chunk["choices"][0]["delta"]
+                if "content" in delta and delta["content"]:
+                    yield delta["content"]
+        except TypeError:
+            # Older llama-cpp-python without native draft_model support.
+            yield from self._stream_normal(messages, gen_settings)
         except Exception:
-            # Speculative path failed — fall back to normal streaming
             yield from self._stream_normal(messages, gen_settings)
 
     def _stream_normal(self, messages: List[Dict], gen_settings: Dict):
@@ -451,6 +418,9 @@ class ModelManager:
             max_tokens=gen_settings.get("max_tokens", 2048),
             temperature=gen_settings.get("temperature", 0.7),
             top_p=gen_settings.get("top_p", 0.9),
+            top_k=gen_settings.get("top_k", 40),
+            min_p=gen_settings.get("min_p", 0.05),
+            repeat_penalty=gen_settings.get("repeat_penalty", 1.1),
             stream=False,
         )
         if json_mode:

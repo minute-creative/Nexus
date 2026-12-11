@@ -153,9 +153,11 @@ class MainWindow(QMainWindow):
 
     def _on_first_run_complete(self, model_path: str):
         if model_path:
+            self._pending_welcome = True
             self._load_model_with_autotune(model_path)
+        else:
+            self._show_welcome_conversation()
         self._update_status()
-        QTimer.singleShot(800, self._show_welcome_conversation)
 
     def _show_welcome_conversation(self):
         """Inject a welcome message from Nexus explaining what it can do."""
@@ -449,6 +451,8 @@ class MainWindow(QMainWindow):
         if self._sm.get("model.auto_threads", True) or self._sm.get("model.auto_gpu_layers", True):
             from PySide6.QtCore import QThread, Signal as _Signal
 
+            self.status.showMessage("Analyzing hardware…")
+
             sm = self._sm
             _path = path
 
@@ -522,6 +526,9 @@ class MainWindow(QMainWindow):
             used_map[path] = int(_time.time())
             self._sm.set("model.last_used", used_map)
             self._update_status()
+            if getattr(self, "_pending_welcome", False):
+                self._pending_welcome = False
+                self._show_welcome_conversation()
 
         def on_error(msg: str):
             prog.close()
