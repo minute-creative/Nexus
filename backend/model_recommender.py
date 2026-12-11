@@ -14,58 +14,86 @@ class ModelRecommendation:
     fits_in_ram: bool
     fits_in_vram: bool
     estimated_tps: float    # rough tokens/sec estimate
+    description: str        # one-liner for the UI
+    min_ram_gb: float       # minimum RAM required
 
 
-# Model catalog — ordered best → smallest
+# Model catalog — ordered best → smallest (2026 models)
 _CATALOG = [
     {
-        "name": "Llama 3.1 8B Q6_K",
-        "repo_id": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
-        "filename": "Meta-Llama-3.1-8B-Instruct-Q6_K.gguf",
-        "size_gb": 6.6,
+        "name": "Qwen3 8B",
+        "quant": "Q4_K_M",
+        "repo_id": "Qwen/Qwen3-8B-GGUF",
+        "filename": "qwen3-8b-q4_k_m.gguf",
+        "size_gb": 5.0,
+        "min_ram_gb": 7.0,
+        "quality_tier": "best",
+        "base_tps": 28.0,
+        "description": "Best overall — fast, smart, latest reasoning capabilities.",
+    },
+    {
+        "name": "Gemma 3 9B",
+        "quant": "Q4_K_M",
+        "repo_id": "google/gemma-3-9b-it-GGUF",
+        "filename": "gemma-3-9b-it-q4_k_m.gguf",
+        "size_gb": 5.4,
+        "min_ram_gb": 7.5,
         "quality_tier": "best",
         "base_tps": 25.0,
+        "description": "Excellent for writing, analysis, and instruction following.",
     },
     {
-        "name": "Llama 3.1 8B Q4_K_M",
-        "repo_id": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
-        "filename": "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
-        "size_gb": 4.9,
+        "name": "Qwen3 4B",
+        "quant": "Q5_K_M",
+        "repo_id": "Qwen/Qwen3-4B-GGUF",
+        "filename": "qwen3-4b-q5_k_m.gguf",
+        "size_gb": 2.9,
+        "min_ram_gb": 4.5,
         "quality_tier": "balanced",
-        "base_tps": 35.0,
-    },
-    {
-        "name": "Qwen2.5 3B Q5_K_M",
-        "repo_id": "bartowski/Qwen2.5-3B-Instruct-GGUF",
-        "filename": "Qwen2.5-3B-Instruct-Q5_K_M.gguf",
-        "size_gb": 2.3,
-        "quality_tier": "lightweight",
         "base_tps": 55.0,
+        "description": "Great balance — twice as fast as 8B with solid quality.",
     },
     {
-        "name": "Qwen2.5 1.5B Q5_K_M",
-        "repo_id": "bartowski/Qwen2.5-1.5B-Instruct-GGUF",
-        "filename": "Qwen2.5-1.5B-Instruct-Q5_K_M.gguf",
-        "size_gb": 1.1,
+        "name": "Llama 3.2 3B",
+        "quant": "Q4_K_M",
+        "repo_id": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+        "filename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        "size_gb": 2.0,
+        "min_ram_gb": 3.5,
+        "quality_tier": "lightweight",
+        "base_tps": 70.0,
+        "description": "Very fast on CPU. Good for quick questions and tasks.",
+    },
+    {
+        "name": "Qwen3 1.7B",
+        "quant": "Q5_K_M",
+        "repo_id": "Qwen/Qwen3-1.7B-GGUF",
+        "filename": "qwen3-1.7b-q5_k_m.gguf",
+        "size_gb": 1.2,
+        "min_ram_gb": 2.5,
         "quality_tier": "minimal",
-        "base_tps": 90.0,
+        "base_tps": 110.0,
+        "description": "Runs on any PC. Lightweight and surprisingly capable.",
     },
 ]
 
+_TIER_ORDER = {"best": 0, "balanced": 1, "lightweight": 2, "minimal": 3}
 
-def _build_reason(model: dict, fits_vram: bool, ram_gb: float, vram_mb: int) -> str:
+
+def _build_reason(model: dict, fits_vram: bool, ram_gb: float) -> str:
     tier = model["quality_tier"]
+    name = model["name"]
     if tier == "best":
         if fits_vram:
-            return "Best quality — runs fully on your GPU"
-        return "Best quality your RAM can handle"
+            return f"{name} — highest quality, fully GPU-accelerated on your system"
+        return f"{name} — highest quality model that fits your {ram_gb:.0f} GB RAM"
     if tier == "balanced":
         if fits_vram:
-            return "Great quality, fast on your GPU"
-        return "Best balance of quality and speed for your RAM"
+            return f"{name} — fast and capable, runs on your GPU"
+        return f"{name} — best balance of speed and quality for your RAM"
     if tier == "lightweight":
-        return "Fast and capable — good fit for your RAM"
-    return "Lightweight model — works on any PC"
+        return f"{name} — fast CPU inference, great for everyday tasks"
+    return f"{name} — works on any PC, even with limited RAM"
 
 
 def recommend(hw: SystemInfo, top_n: int = 4) -> list[ModelRecommendation]:
@@ -73,42 +101,51 @@ def recommend(hw: SystemInfo, top_n: int = 4) -> list[ModelRecommendation]:
     ram_gb = (hw.ram_available_mb or hw.ram_total_mb) / 1024
     vram_mb = 0
     if hw.gpus and hw.recommended_gpu_index >= 0:
-        vram_mb = hw.gpus[hw.recommended_gpu_index].vram_mb
+        gpu = hw.gpus[hw.recommended_gpu_index]
+        if not gpu.is_integrated:
+            vram_mb = gpu.vram_mb
 
     results = []
     for model in _CATALOG:
-        # Need 30% headroom above model size for KV cache and OS
-        fits_ram = model["size_gb"] * 1.3 <= ram_gb
+        fits_ram = model["min_ram_gb"] <= ram_gb
         fits_vram = vram_mb > 0 and (model["size_gb"] * 1024) <= vram_mb * 0.85
 
         if not fits_ram:
             continue
 
-        # Speed multiplier: GPU-offloaded is ~3x faster
-        tps = model["base_tps"] * (3.0 if fits_vram else 1.0)
+        # GPU-offloaded is ~3-4x faster
+        tps = model["base_tps"] * (3.5 if fits_vram else 1.0)
 
         rec = ModelRecommendation(
-            name=model["name"],
+            name=f"{model['name']} {model['quant']}",
             repo_id=model["repo_id"],
             filename=model["filename"],
             size_gb=model["size_gb"],
             quality_tier=model["quality_tier"],
-            reason=_build_reason(model, fits_vram, ram_gb, vram_mb),
+            reason=_build_reason(model, fits_vram, ram_gb),
             fits_in_ram=fits_ram,
             fits_in_vram=fits_vram,
             estimated_tps=tps,
+            description=model["description"],
+            min_ram_gb=model["min_ram_gb"],
         )
         results.append(rec)
 
-    # Fallback: always offer the minimal model even if RAM is very low
+    # Always offer the minimal model as a fallback
     if not results:
         m = _CATALOG[-1]
         results.append(ModelRecommendation(
-            name=m["name"], repo_id=m["repo_id"], filename=m["filename"],
-            size_gb=m["size_gb"], quality_tier=m["quality_tier"],
-            reason="Lightest available model for your system",
-            fits_in_ram=False, fits_in_vram=False,
+            name=f"{m['name']} {m['quant']}",
+            repo_id=m["repo_id"],
+            filename=m["filename"],
+            size_gb=m["size_gb"],
+            quality_tier=m["quality_tier"],
+            reason="Lightest available model — works on any PC",
+            fits_in_ram=False,
+            fits_in_vram=False,
             estimated_tps=m["base_tps"],
+            description=m["description"],
+            min_ram_gb=m["min_ram_gb"],
         ))
 
     return results[:top_n]
