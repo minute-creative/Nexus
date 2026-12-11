@@ -614,6 +614,7 @@ class TestMainWindowStartup:
             "mcp_servers": [],
             "default_system_prompt": "",
             "auto_configured": False,
+            "first_run_complete": True,
         }
         import pathlib
         sm.base_dir = pathlib.Path(tmp_path)
