@@ -218,8 +218,8 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 
 #### AI Capabilities
 - [x] **Code execution sandbox** — Run Python/JS in-app, show output in chat. Developers love this.
-- [ ] **Vision / image understanding** — Wire LLaVA/MobileVLM models for "what's in this screenshot?" beyond the current screen capture
-- [ ] **Local embeddings model** — Better RAG with a dedicated embedding model (nomic-embed, all-MiniLM) rather than keyword search
+- [x] **Vision / image understanding** — Wire LLaVA/MobileVLM models for "what's in this screenshot?" beyond the current screen capture
+- [x] **Local embeddings model** — Better RAG with a dedicated embedding model (nomic-embed, all-MiniLM) rather than keyword search
 - [x] **Web page reader** — Paste a URL, Nexus fetches and reads it. No browser MCP needed.
 
 #### UX
@@ -261,7 +261,7 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 
 #### Teams
 - [x] **Shared vault + model configs** — Team admin pushes settings, models, persona to all members
-- [ ] **Audit log** — Every interaction logged locally. Compliance requirement for finance/legal/healthcare.
+- [x] **Audit log** — Every interaction logged locally. Compliance requirement for finance/legal/healthcare.
 - [ ] **SSO / Active Directory** — IT can manage Nexus like any enterprise app.
 - [ ] **Role-based access** — Admin controls which models/features each user sees.
 
@@ -269,7 +269,7 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 - [x] **Autonomous agents** — Multi-step tasks with tool use: "research this topic, write a report, save it as PDF"
 - [x] **Active window context** — Nexus knows what app you have open and offers relevant help without you asking
 - [ ] **Email + calendar integration** — Read your Outlook/Gmail inbox, draft replies, prep for meetings
-- [ ] **Computer use** — Full PC control via AI for automation
+- [x] **Computer use** — Full PC control via AI for automation
 
 ---
 
