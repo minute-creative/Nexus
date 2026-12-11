@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QWizard, QWizardPage, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QProgressBar, QFrame, QPushButton, QButtonGroup,
-    QScrollArea, QWidget, QSizePolicy,
+    QScrollArea, QWidget, QSizePolicy, QFileDialog,
 )
 from PySide6.QtCore import Qt, QThread, Signal, QTimer
 from PySide6.QtGui import QFont, QColor
@@ -32,7 +32,7 @@ class FirstRunWizard(QWizard):
         self.setMinimumSize(680, 520)
 
         self.setButtonText(QWizard.NextButton, "Next →")
-        self.setButtonText(QWizard.FinishButton, "Start Chatting →")
+        self.setButtonText(QWizard.FinishButton, "Start Chatting")
         self.setButtonText(QWizard.CancelButton, "Skip Setup")
 
         self.addPage(WelcomePage())
@@ -104,8 +104,8 @@ class WelcomePage(QWizardPage):
         layout.addStretch()
 
         note = QLabel(
-            "This setup takes about 2 minutes.\n"
-            "We'll scan your hardware and download the best AI model for your PC."
+            "Takes ~1 min to scan your PC, then a one-time model download (3–6 GB).\n"
+            "Future launches are instant — the model stays on your machine."
         )
         note.setStyleSheet("color: #666; font-size: 12px; font-style: italic;")
         note.setAlignment(Qt.AlignCenter)
@@ -241,10 +241,14 @@ class _ModelCard(QFrame):
 
 class _HardwareScanWorker(QThread):
     done = Signal(object)
+    error = Signal(str)
 
     def run(self):
-        from backend.hardware_detector import detect_system
-        self.done.emit(detect_system())
+        try:
+            from backend.hardware_detector import detect_system
+            self.done.emit(detect_system())
+        except Exception as e:
+            self.error.emit(str(e))
 
 
 class HardwarePage(QWizardPage):
@@ -328,7 +332,25 @@ class HardwarePage(QWizardPage):
         self.completeChanged.emit()
         self._worker = _HardwareScanWorker()
         self._worker.done.connect(self._on_scan_done)
+        self._worker.error.connect(self._on_scan_error)
         self._worker.start()
+
+    def _on_scan_error(self, msg: str):
+        self._scan_label.setText(
+            "Hardware scan failed — using default recommendations.\n"
+            f"({msg[:80]})"
+        )
+        self._scan_bar.setRange(0, 1)
+        self._scan_bar.setValue(1)
+        # Fall back to a default SystemInfo so we still show model cards
+        try:
+            from backend.hardware_detector import SystemInfo, CPUInfo
+            fallback = SystemInfo(cpu=CPUInfo(name="Unknown CPU"),
+                                  ram_total_mb=8192, ram_available_mb=6144)
+            self._on_scan_done(fallback)
+        except Exception:
+            self._complete = True
+            self.completeChanged.emit()
 
     def isComplete(self):
         return self._complete
@@ -458,9 +480,11 @@ class DownloadPage(QWizardPage):
         self._sm = settings_manager
         self._worker = None
         self._complete = False
+        self._dest = ""
+        self._url = ""
 
-        self.setTitle("Downloading Model")
-        self.setSubTitle("One-time download. Future launches are instant.")
+        self.setTitle("Download Your AI Model")
+        self.setSubTitle("One-time download — stays on your machine, runs fully offline.")
 
         layout = QVBoxLayout(self)
         layout.setSpacing(14)
@@ -474,6 +498,40 @@ class DownloadPage(QWizardPage):
         self._desc_lbl.setStyleSheet("color: #888; font-size: 12px;")
         layout.addWidget(self._desc_lbl)
 
+        # Pre-download state: start button
+        self._start_frame = QWidget()
+        start_layout = QVBoxLayout(self._start_frame)
+        start_layout.setContentsMargins(0, 8, 0, 0)
+        start_layout.setSpacing(10)
+
+        self._start_btn = QPushButton("Start Download")
+        self._start_btn.setFixedHeight(38)
+        self._start_btn.setStyleSheet(
+            "QPushButton { background: #2563eb; color: #fff; border-radius: 6px; "
+            "font-size: 14px; font-weight: bold; padding: 0 24px; } "
+            "QPushButton:hover { background: #1d4ed8; }"
+        )
+        self._start_btn.clicked.connect(self._start_download)
+        start_layout.addWidget(self._start_btn, 0, Qt.AlignLeft)
+
+        browse_lbl = QLabel(
+            "Already have a .gguf file? "
+            "<a href='#browse' style='color:#2563eb'>Browse for it instead.</a>"
+        )
+        browse_lbl.setTextFormat(Qt.RichText)
+        browse_lbl.setOpenExternalLinks(False)
+        browse_lbl.linkActivated.connect(self._browse_existing)
+        start_layout.addWidget(browse_lbl)
+
+        layout.addWidget(self._start_frame)
+
+        # Download-in-progress state (hidden until started)
+        self._dl_frame = QWidget()
+        self._dl_frame.setVisible(False)
+        dl_layout = QVBoxLayout(self._dl_frame)
+        dl_layout.setContentsMargins(0, 0, 0, 0)
+        dl_layout.setSpacing(8)
+
         self._progress_bar = QProgressBar()
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
@@ -482,13 +540,15 @@ class DownloadPage(QWizardPage):
             QProgressBar { border: none; background: #2a2a2e; border-radius: 6px; }
             QProgressBar::chunk { background: #2563eb; border-radius: 6px; }
         """)
-        layout.addWidget(self._progress_bar)
+        dl_layout.addWidget(self._progress_bar)
 
         self._status_lbl = QLabel("Connecting…")
         self._status_lbl.setStyleSheet("color: #888; font-size: 12px;")
-        layout.addWidget(self._status_lbl)
+        dl_layout.addWidget(self._status_lbl)
 
-        self._done_lbl = QLabel("✓  Model downloaded. Nexus is ready!")
+        layout.addWidget(self._dl_frame)
+
+        self._done_lbl = QLabel("Model ready. Click Finish to start chatting!")
         self._done_lbl.setStyleSheet(
             "color: #4caf50; font-size: 14px; font-weight: bold;"
         )
@@ -508,7 +568,7 @@ class DownloadPage(QWizardPage):
 
         layout.addStretch()
 
-        skip_btn = QPushButton("Skip — I'll add a model from the File menu later")
+        skip_btn = QPushButton("Skip — I'll open a model from Settings later")
         skip_btn.setFlat(True)
         skip_btn.setStyleSheet("color: #555; font-size: 11px;")
         skip_btn.clicked.connect(self._on_skip)
@@ -524,31 +584,37 @@ class DownloadPage(QWizardPage):
             return
 
         self._model_lbl.setText(rec.name)
-        self._desc_lbl.setText(f"{rec.description}  ·  {rec.size_gb:.1f} GB")
+        self._desc_lbl.setText(f"{rec.description}  ·  {rec.size_gb:.1f} GB download")
         self._dest = str(Path.home() / ".nexus" / "models" / rec.filename)
         self._url = f"https://huggingface.co/{rec.repo_id}/resolve/main/{rec.filename}"
 
-        # If already downloaded, skip right to done
+        # If already downloaded, go straight to done
         if Path(self._dest).exists():
             self._wizard.set_model_path(self._dest)
+            self._start_frame.setVisible(False)
             self._progress_bar.setValue(100)
-            self._status_lbl.setVisible(False)
             self._done_lbl.setVisible(True)
             self._complete = True
             self.completeChanged.emit()
             return
 
-        self._start_download()
+        # Show start button — wait for user to explicitly begin
+        self._start_frame.setVisible(True)
+        self._dl_frame.setVisible(False)
+        self._done_lbl.setVisible(False)
+        self._error_lbl.setVisible(False)
+        self._retry_btn.setVisible(False)
 
     def isComplete(self):
         return self._complete
 
     def _start_download(self):
+        self._start_frame.setVisible(False)
+        self._dl_frame.setVisible(True)
         self._retry_btn.setVisible(False)
         self._error_lbl.setVisible(False)
         self._status_lbl.setText("Connecting…")
         self._status_lbl.setStyleSheet("color: #888; font-size: 12px;")
-        self._status_lbl.setVisible(True)
         self._progress_bar.setValue(0)
 
         self._worker = _DownloadWorkerWrapper(self._url, self._dest)
@@ -557,14 +623,27 @@ class DownloadPage(QWizardPage):
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
+    def _browse_existing(self, _link=None):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open GGUF Model", str(Path.home()), "GGUF Models (*.gguf)"
+        )
+        if path and Path(path).exists():
+            self._wizard.set_model_path(path)
+            self._start_frame.setVisible(False)
+            self._dl_frame.setVisible(False)
+            self._done_lbl.setText(f"Model selected: {Path(path).name}")
+            self._done_lbl.setVisible(True)
+            self._complete = True
+            self.completeChanged.emit()
+
     def _on_progress(self, pct: int, speed_str: str):
         self._progress_bar.setValue(pct)
         self._status_lbl.setText(speed_str)
 
     def _on_finished(self, path: str):
         self._wizard.set_model_path(path)
-        self._progress_bar.setValue(100)
-        self._status_lbl.setVisible(False)
+        self._dl_frame.setVisible(False)
+        self._done_lbl.setText("Model downloaded. Click 'Start Chatting' to begin!")
         self._done_lbl.setVisible(True)
         self._complete = True
         self.completeChanged.emit()
@@ -575,10 +654,9 @@ class DownloadPage(QWizardPage):
             f"Download failed: {short}\n\n"
             "Check your internet connection and try again, or skip to add a model manually."
         )
+        self._dl_frame.setVisible(False)
         self._error_lbl.setVisible(True)
-        self._status_lbl.setVisible(False)
         self._retry_btn.setVisible(True)
-        # Still allow finishing without a model
         self._complete = True
         self.completeChanged.emit()
 
