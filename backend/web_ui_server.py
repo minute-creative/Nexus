@@ -1,32 +1,50 @@
-"""Local web UI server — serves a browser-accessible chat interface on the LAN.
+"""Local web UI server — serves a browser-accessible chat interface.
 
-Access from any device on the same network: http://<host-ip>:7891
-Streams tokens via Server-Sent Events. Talks to the existing ModelManager.
+Security model (route C — secure by default):
+- Binds to 127.0.0.1 by default (same machine only). LAN access (0.0.0.0) is an
+  explicit opt-in the caller passes via `host`, gated by the toggle in the app.
+- Every data endpoint (/stream, /v1/status) requires the X-Nexus-Token header to
+  match the auto-generated api_server token (constant-time compare). The token is
+  shown in the desktop app; a browser must enter it once.
+- No permissive CORS. The UI is same-origin, so cross-origin sites cannot call it,
+  and the required custom header blocks CSRF (it can't be set cross-origin).
+- Conversation messages travel in the POST body, never a GET query string, so they
+  never land in server logs, browser history, or proxies.
 """
 from __future__ import annotations
 
 import json
+import secrets
 import threading
-import time
-from pathlib import Path
-from typing import Generator
+from typing import Generator, Optional
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Header
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 import uvicorn
 
 _app = FastAPI(title="Nexus Web UI")
-_app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 _model_manager = None
 _settings_manager = None
 _server_thread: threading.Thread | None = None
+
+
+class _StreamReq(BaseModel):
+    messages: list
+
+
+def _check_token(token: Optional[str]) -> bool:
+    """Constant-time check of the client token against the configured api key.
+
+    Fails closed: if no key is configured, or the token is missing/wrong, deny.
+    """
+    sm = _settings_manager
+    key = sm.get("api_server.api_key", "") if sm else ""
+    if not key or not token:
+        return False
+    return secrets.compare_digest(str(token), str(key))
+
 
 _HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -44,18 +62,27 @@ header h1{font-size:18px;font-weight:700}
 .msg{max-width:720px;line-height:1.6;padding:12px 16px;border-radius:10px;white-space:pre-wrap;word-break:break-word}
 .user{background:#1e3a5f;align-self:flex-end}
 .assistant{background:#18181b;border:1px solid #27272a;align-self:flex-start}
-.thinking{color:#71717a;font-style:italic}
 #bar{padding:12px 20px;border-top:1px solid #27272a;display:flex;gap:8px}
 #input{flex:1;background:#18181b;border:1px solid #27272a;border-radius:8px;padding:10px 14px;color:#f4f4f5;font-size:15px;resize:none;min-height:44px;max-height:200px;outline:none}
 #input:focus{border-color:#2563eb}
 button{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:0 20px;height:44px;cursor:pointer;font-size:14px;font-weight:600}
 button:disabled{opacity:.4;cursor:default}
-button.stop{background:#dc2626}
 pre{background:#111;border-radius:6px;padding:12px;overflow-x:auto;margin-top:6px}
 code{font-family:'Cascadia Code','Consolas',monospace;font-size:13px}
+#gate{position:fixed;inset:0;background:#0d0d0fe6;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;z-index:10}
+#gate.hidden{display:none}
+#gate div{font-size:14px;color:#a1a1aa;max-width:360px;text-align:center}
+#token-input{background:#18181b;border:1px solid #3f3f46;border-radius:8px;padding:10px 14px;color:#f4f4f5;width:320px;outline:none}
+#gate-err{color:#f87171;font-size:13px;min-height:18px}
 </style>
 </head>
 <body>
+<div id="gate">
+  <div><b>Access token required</b><br>Open Nexus on your computer → Settings → API Server to copy the token.</div>
+  <input id="token-input" type="password" placeholder="Paste access token" autocomplete="off">
+  <button onclick="saveToken()">Connect</button>
+  <div id="gate-err"></div>
+</div>
 <header>
   <h1>Nexus</h1>
   <span id="model-label">Loading…</span>
@@ -67,14 +94,35 @@ code{font-family:'Cascadia Code','Consolas',monospace;font-size:13px}
 </div>
 <script>
 const chat=document.getElementById('chat'),input=document.getElementById('input'),btn=document.getElementById('send-btn');
-let messages=[],es=null,aborted=false;
+const gate=document.getElementById('gate'),gateErr=document.getElementById('gate-err');
+let messages=[],controller=null;
+let token=localStorage.getItem('nexus_token')||'';
+
+function showGate(msg){gate.classList.remove('hidden');if(msg)gateErr.textContent=msg;}
+function hideGate(){gate.classList.add('hidden');}
+
+function saveToken(){
+  const v=document.getElementById('token-input').value.trim();
+  if(!v){gateErr.textContent='Enter the token.';return;}
+  token=v;localStorage.setItem('nexus_token',v);
+  loadModel();
+}
+
+function authHeaders(extra){
+  const h=extra||{};
+  h['X-Nexus-Token']=token;
+  return h;
+}
 
 async function loadModel(){
+  if(!token){showGate();return;}
   try{
-    const r=await fetch('/v1/status');
+    const r=await fetch('/v1/status',{headers:authHeaders()});
+    if(r.status===401){localStorage.removeItem('nexus_token');token='';showGate('Invalid token.');return;}
     const d=await r.json();
+    hideGate();
     document.getElementById('model-label').textContent=d.model||'No model loaded';
-  }catch{}
+  }catch{document.getElementById('model-label').textContent='Disconnected';}
 }
 loadModel();
 
@@ -88,47 +136,56 @@ input.addEventListener('input',()=>{
 
 function appendMsg(role,text){
   const d=document.createElement('div');
-  d.className='msg '+role;
-  d.dataset.role=role;
-  d.textContent=text;
-  chat.appendChild(d);
-  chat.scrollTop=chat.scrollHeight;
+  d.className='msg '+role;d.textContent=text;
+  chat.appendChild(d);chat.scrollTop=chat.scrollHeight;
   return d;
 }
 
-function send(){
+async function send(){
   const text=input.value.trim();
-  if(!text||es)return;
+  if(!text||controller)return;
+  if(!token){showGate();return;}
   input.value='';input.style.height='auto';
   messages.push({role:'user',content:text});
   appendMsg('user',text);
   const aEl=appendMsg('assistant','');
-  btn.textContent='Stop';btn.onclick=stop;aborted=false;
+  btn.textContent='Stop';btn.onclick=stop;
   let buffer='';
-
-  es=new EventSource('/stream?messages='+encodeURIComponent(JSON.stringify(messages)));
-  es.onmessage=e=>{
-    if(e.data==='[DONE]'){finish(aEl,buffer);return}
-    try{
-      const d=JSON.parse(e.data);
-      const delta=d.choices?.[0]?.delta?.content||'';
-      buffer+=delta;
-      aEl.textContent=buffer;
-      chat.scrollTop=chat.scrollHeight;
-    }catch{}
-  };
-  es.onerror=()=>{if(!aborted)finish(aEl,buffer)};
+  controller=new AbortController();
+  try{
+    const resp=await fetch('/stream',{
+      method:'POST',
+      headers:authHeaders({'Content-Type':'application/json'}),
+      body:JSON.stringify({messages}),
+      signal:controller.signal,
+    });
+    if(resp.status===401){localStorage.removeItem('nexus_token');token='';stop();showGate('Invalid token.');return;}
+    const reader=resp.body.getReader();const dec=new TextDecoder();let buf='';
+    while(true){
+      const {value,done}=await reader.read();
+      if(done)break;
+      buf+=dec.decode(value,{stream:true});
+      let idx;
+      while((idx=buf.indexOf('\n\n'))>=0){
+        const line=buf.slice(0,idx).trim();buf=buf.slice(idx+2);
+        if(!line.startsWith('data:'))continue;
+        const data=line.slice(5).trim();
+        if(data==='[DONE]'){finish(aEl,buffer);return;}
+        try{const d=JSON.parse(data);buffer+=d.choices?.[0]?.delta?.content||'';aEl.textContent=buffer;chat.scrollTop=chat.scrollHeight;}catch{}
+      }
+    }
+    finish(aEl,buffer);
+  }catch(e){finish(aEl,buffer);}
 }
 
 function stop(){
-  aborted=true;
-  if(es){es.close();es=null;}
+  if(controller){controller.abort();controller=null;}
   btn.textContent='Send';btn.onclick=send;
 }
 
 function finish(el,text){
-  if(es){es.close();es=null;}
-  messages.push({role:'assistant',content:text});
+  controller=null;
+  if(text)messages.push({role:'assistant',content:text});
   btn.textContent='Send';btn.onclick=send;
 }
 </script>
@@ -148,20 +205,21 @@ async def index():
 
 
 @_app.get("/v1/status")
-async def status():
+async def status(x_nexus_token: Optional[str] = Header(None)):
+    if not _check_token(x_nexus_token):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     mm = _model_manager
     if mm and mm.is_loaded():
         return {"model": mm.model_name(), "loaded": True}
     return {"model": None, "loaded": False}
 
 
-@_app.get("/stream")
-async def stream(messages: str):
-    try:
-        msgs = json.loads(messages)
-    except Exception:
-        return JSONResponse({"error": "Invalid messages"}, status_code=400)
+@_app.post("/stream")
+async def stream(req: _StreamReq, x_nexus_token: Optional[str] = Header(None)):
+    if not _check_token(x_nexus_token):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
 
+    msgs = req.messages
     mm = _model_manager
     if mm is None or not mm.is_loaded():
         def _no_model() -> Generator:
@@ -190,11 +248,15 @@ async def stream(messages: str):
     return StreamingResponse(_gen(), media_type="text/event-stream")
 
 
-def run_in_thread(host: str = "0.0.0.0", port: int = 7891):
-    """Start the web UI server in a daemon thread."""
+def run_in_thread(host: str = "127.0.0.1", port: int = 7891):
+    """Start the web UI server in a daemon thread.
+
+    Defaults to 127.0.0.1 (this machine only). Pass host="0.0.0.0" to expose on the
+    LAN — only when the user explicitly enables LAN access; it stays token-gated.
+    """
     global _server_thread
     if _server_thread and _server_thread.is_alive():
-        return  # already running
+        return port
 
     def _run():
         config = uvicorn.Config(_app, host=host, port=port, log_level="error")

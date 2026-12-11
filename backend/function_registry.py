@@ -23,6 +23,7 @@ Tool definitions follow the OpenAI function-calling schema:
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -113,9 +114,11 @@ class FunctionRegistry:
 
     def _exec_shell(self, impl: dict, args: dict) -> dict:
         cmd = impl.get("command", "")
-        # Substitute {arg_name} placeholders safely
+        # The command template is user-authored, but arg values are model-generated
+        # and therefore untrusted: shell-quote each one so it cannot break out of its
+        # argument position and inject additional commands.
         for k, v in args.items():
-            cmd = cmd.replace(f"{{{k}}}", str(v))
+            cmd = cmd.replace(f"{{{k}}}", shlex.quote(str(v)))
         result = subprocess.run(
             cmd,
             shell=True,

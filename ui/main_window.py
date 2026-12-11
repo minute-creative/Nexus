@@ -61,7 +61,7 @@ from backend.code_sandbox import run_code, format_result
 from backend.function_registry import FunctionRegistry
 from backend.team_config import TeamConfigManager
 from backend.active_window import ActiveWindowWatcher
-from backend.web_ui_server import run_in_thread as run_web_ui
+from backend.web_ui_server import run_in_thread as run_web_ui, init as web_ui_init
 from backend.audit_log import AuditLog
 from backend.computer_use import ComputerUseRunner, ComputerUseWorker
 
@@ -1484,13 +1484,41 @@ class MainWindow(QMainWindow):
     def _toggle_web_ui(self, checked: bool):
         if checked and not self._web_ui_running:
             port = self._sm.get("web_ui_port", 7891)
-            run_web_ui(port=port)
+            lan = self._sm.get("web_ui.lan_enabled", False)
+            host = "0.0.0.0" if lan else "127.0.0.1"
+            token = self._sm.get("api_server.api_key", "")
+            web_ui_init(self._mm, self._sm)
+            run_web_ui(host=host, port=port)
             self._web_ui_running = True
             from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(self, "Local Web UI", f"Web UI running at http://localhost:{port}")
+            if lan:
+                ip = self._lan_ip()
+                QMessageBox.information(
+                    self, "Local Web UI (LAN)",
+                    f"Web UI running on your network at:\n\nhttp://{ip}:{port}\n\n"
+                    f"On another device, enter this access token when prompted:\n{token}\n\n"
+                    "Only devices with this token can connect. To expose it over the "
+                    "internet, use a private VPN like Tailscale — never port-forward.")
+            else:
+                QMessageBox.information(
+                    self, "Local Web UI",
+                    f"Web UI running at http://localhost:{port} (this machine only).\n\n"
+                    "Enable LAN access in Settings to use it from your phone or tablet. "
+                    f"Access token:\n{token}")
         elif not checked:
             self._web_ui_running = False
             # uvicorn daemon thread stops when app exits; can't stop mid-run without server ref
+
+    def _lan_ip(self) -> str:
+        import socket
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            return "localhost"
 
     def _toggle_active_window(self, checked: bool):
         if checked:
