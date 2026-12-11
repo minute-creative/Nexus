@@ -2313,3 +2313,68 @@ class TestBatchRunner:
         from backend.batch_runner import _PLACEHOLDER_HELP
         assert "{content}" in _PLACEHOLDER_HELP
         assert "{filename}" in _PLACEHOLDER_HELP
+
+
+# ── FinetuneManager ───────────────────────────────────────────────────────────
+
+class TestFinetuneManager:
+    def test_dataset_builder_from_folder(self, tmp_path):
+        from backend.finetune_manager import DatasetBuilder
+        (tmp_path / "doc.txt").write_text("Hello world " * 60, encoding="utf-8")
+        out = tmp_path / "dataset.jsonl"
+        count = DatasetBuilder(out).build_from_folder(tmp_path)
+        assert count >= 1
+        assert out.exists()
+        import json
+        line = json.loads(out.read_text().splitlines()[0])
+        assert "output" in line
+        assert "instruction" in line
+
+    def test_dataset_builder_skips_short(self, tmp_path):
+        from backend.finetune_manager import DatasetBuilder
+        (tmp_path / "tiny.txt").write_text("Hi", encoding="utf-8")
+        out = tmp_path / "d.jsonl"
+        count = DatasetBuilder(out).build_from_folder(tmp_path)
+        assert count == 0
+
+    def test_dataset_builder_unsupported_extension_skipped(self, tmp_path):
+        from backend.finetune_manager import DatasetBuilder
+        (tmp_path / "file.exe").write_text("binary " * 100, encoding="utf-8")
+        out = tmp_path / "d.jsonl"
+        count = DatasetBuilder(out).build_from_folder(tmp_path)
+        assert count == 0
+
+    def test_dataset_builder_from_conversations(self, tmp_path):
+        from backend.finetune_manager import DatasetBuilder
+        convs = [{
+            "messages_by_branch": {
+                "main": [
+                    {"role": "user", "content": "What is Python?"},
+                    {"role": "assistant", "content": "Python is a programming language."},
+                    {"role": "user", "content": "What is a list?"},
+                    {"role": "assistant", "content": "A list is a sequence."},
+                ]
+            }
+        }]
+        out = tmp_path / "convs.jsonl"
+        count = DatasetBuilder(out).build_from_conversations(convs)
+        assert count == 2
+        import json
+        lines = [json.loads(l) for l in out.read_text().splitlines()]
+        assert lines[0]["instruction"] == "What is Python?"
+        assert lines[0]["output"] == "Python is a programming language."
+
+    def test_finetune_config_roundtrip(self, tmp_path):
+        from backend.finetune_manager import FinetuneConfig
+        cfg = FinetuneConfig("my-model", tmp_path / "data.jsonl", tmp_path / "out")
+        d = cfg.to_dict()
+        assert d["base_model"] == "my-model"
+        assert d["lora_rank"] == 16
+        assert d["lora_alpha"] == 32
+        assert d["epochs"] == 3
+
+    def test_check_dependencies_returns_tuple(self):
+        from backend.finetune_manager import check_dependencies
+        ok, missing = check_dependencies()
+        assert isinstance(ok, bool)
+        assert isinstance(missing, list)

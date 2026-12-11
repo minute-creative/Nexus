@@ -1,0 +1,151 @@
+{
+  "name": "nexus-ai",
+  "displayName": "Nexus AI",
+  "description": "Private local AI assistant — connect VS Code to your Nexus instance",
+  "version": "0.1.0",
+  "publisher": "nexus-ai",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["AI", "Chat", "Other"],
+  "keywords": ["ai", "local", "private", "llm", "copilot"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "nexus.openChat",
+        "title": "Open Chat",
+        "category": "Nexus",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "nexus.askAboutSelection",
+        "title": "Ask Nexus about selection",
+        "category": "Nexus"
+      },
+      {
+        "command": "nexus.explainCode",
+        "title": "Explain this code",
+        "category": "Nexus"
+      },
+      {
+        "command": "nexus.fixError",
+        "title": "Fix this error",
+        "category": "Nexus"
+      },
+      {
+        "command": "nexus.generateDocs",
+        "title": "Generate documentation",
+        "category": "Nexus"
+      },
+      {
+        "command": "nexus.refactor",
+        "title": "Refactor this code",
+        "category": "Nexus"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "when": "editorHasSelection",
+          "command": "nexus.askAboutSelection",
+          "group": "nexus@1"
+        },
+        {
+          "when": "editorHasSelection",
+          "command": "nexus.explainCode",
+          "group": "nexus@2"
+        },
+        {
+          "when": "editorHasSelection",
+          "command": "nexus.fixError",
+          "group": "nexus@3"
+        },
+        {
+          "when": "editorHasSelection",
+          "command": "nexus.generateDocs",
+          "group": "nexus@4"
+        },
+        {
+          "when": "editorHasSelection",
+          "command": "nexus.refactor",
+          "group": "nexus@5"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "nexus.openChat",
+          "when": "view == nexusChatView",
+          "group": "navigation"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nexus-sidebar",
+          "title": "Nexus AI",
+          "icon": "$(sparkle)"
+        }
+      ]
+    },
+    "views": {
+      "nexus-sidebar": [
+        {
+          "type": "webview",
+          "id": "nexusChatView",
+          "name": "Chat"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Nexus AI",
+      "properties": {
+        "nexus.apiUrl": {
+          "type": "string",
+          "default": "http://localhost:1234/v1",
+          "description": "URL of your Nexus API server"
+        },
+        "nexus.apiKey": {
+          "type": "string",
+          "default": "",
+          "description": "Optional API key for Nexus server"
+        },
+        "nexus.model": {
+          "type": "string",
+          "default": "nexus-local",
+          "description": "Model name to use"
+        },
+        "nexus.maxTokens": {
+          "type": "number",
+          "default": 2048,
+          "description": "Maximum tokens per response"
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "nexus.openChat",
+        "key": "ctrl+shift+n",
+        "mac": "cmd+shift+n"
+      },
+      {
+        "command": "nexus.askAboutSelection",
+        "key": "ctrl+shift+a",
+        "mac": "cmd+shift+a",
+        "when": "editorHasSelection"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.3.0",
+    "@vscode/vsce": "^2.24.0"
+  }
+}
