@@ -29,6 +29,8 @@ def main():
 
     settings = SettingsManager()
     model_manager = ModelManager()
+    import backend
+    backend._shared_model_manager = model_manager
     context_manager = ContextManager()
     mcp_manager = MCPManager()
     project_manager = ProjectManager(settings.base_dir)

@@ -306,3 +306,85 @@ def _search_ddg_api(query: str, num_results: int) -> str:
         )
     except Exception as exc:
         return f"Search failed: {exc}"
+
+
+# ── Code generation (self-dev) ───────────────────────────────────────────────
+
+@_tool(
+    "generate_nexus_module",
+    "Generate a new Python module for Nexus following project conventions. "
+    "Uses RAG over the existing codebase to produce idiomatic code. "
+    "This is a long-running tool — generation may take several minutes.",
+    {
+        "type": "object",
+        "properties": {
+            "description": {
+                "type": "string",
+                "description": "What the module should do",
+            },
+            "category": {
+                "type": "string",
+                "enum": ["backend", "ui", "tool", "plugin"],
+                "description": "Module category (determines target directory)",
+            },
+            "filename": {
+                "type": "string",
+                "description": "Output filename, e.g. 'thermal_monitor.py'",
+            },
+        },
+        "required": ["description", "category", "filename"],
+    },
+)
+def generate_nexus_module(description: str, category: str, filename: str) -> str:
+    import threading
+    from backend.code_generator import (
+        index_nexus_source,
+        build_generation_prompt,
+        validate_generated_code,
+        save_generated_module,
+        _strip_markdown_fences,
+    )
+    from backend import _shared_model_manager as mm
+    if mm is None or not mm.is_loaded():
+        return "Error: no model loaded. Load a GGUF model first."
+
+    result_box: list[str] = []
+
+    def _generate():
+        try:
+            modules = index_nexus_source()
+            messages = build_generation_prompt(description, category, modules)
+            gen_settings = {
+                "temperature": 0.3, "top_p": 0.9,
+                "min_p": 0.05, "max_tokens": 4096,
+            }
+            parts: list[str] = []
+            for chunk in mm.stream(messages, gen_settings):
+                parts.append(chunk)
+
+            code = _strip_markdown_fences("".join(parts))
+            vr = validate_generated_code(code)
+            if not vr["valid"]:
+                result_box.append(
+                    "Generation failed — syntax errors:\n"
+                    + "\n".join(vr["issues"])
+                )
+                return
+
+            path = save_generated_module(code, filename, category)
+            warnings = ""
+            if vr["issues"]:
+                warnings = "\nWarnings: " + "; ".join(vr["issues"][:5])
+            result_box.append(
+                f"Module saved to {path} ({len(code.splitlines())} lines)"
+                + warnings
+            )
+        except Exception as exc:
+            result_box.append(f"Error: {exc}")
+
+    worker = threading.Thread(target=_generate, daemon=True)
+    worker.start()
+    worker.join(timeout=300)
+    if worker.is_alive():
+        return "Error: generation timed out after 5 minutes."
+    return result_box[0] if result_box else "Error: generation produced no output."
