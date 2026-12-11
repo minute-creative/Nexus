@@ -213,58 +213,73 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 
 ---
 
-## Product Roadmap — High-Power User Features
-
-### Phase A — Deepen the core (next 60 days)
+## Phase A — Deepen the core (next 60 days)
+*These make existing users stay and pay more.*
 
 #### AI Capabilities
-- [x] **Code execution sandbox** — Run Python/JS in-app, show output inline in chat
-- [x] **Vision / image understanding** — Wire LLaVA/MobileVLM for deeper image analysis
-- [x] **Local embeddings model** — Dedicated embedding model (nomic-embed, all-MiniLM) for semantic RAG
-- [x] **Web page reader** — Paste URL → Nexus fetches and reads the page
+- [ ] **Code execution sandbox** — Run Python/JS in-app, show output in chat. Developers love this.
+- [ ] **Vision / image understanding** — Wire LLaVA/MobileVLM models for "what's in this screenshot?" beyond the current screen capture
+- [ ] **Local embeddings model** — Better RAG with a dedicated embedding model (nomic-embed, all-MiniLM) rather than keyword search
+- [ ] **Web page reader** — Paste a URL, Nexus fetches and reads it. No browser MCP needed.
 
 #### UX
-- [x] **Canvas / artifact mode** — Generate and edit documents, code, tables in a side panel
-- [x] **Conversation branching visualizer** — Tree view instead of flat branch list
-- [x] **Encrypted memory vault** — Password-protect the vault (critical for lawyers/doctors)
-- [x] **Keyboard-first mode** — Full keyboard navigation, j/k, fuzzy search, vim-style bindings
+- [ ] **Canvas / artifact mode** — Generate documents, code, tables in a side panel users can edit live (like Claude's artifacts)
+- [ ] **Conversation branching visualizer** — Tree view of branches instead of a list. Power users use branching heavily.
+- [ ] **Encrypted memory vault** — Password-protect the vault. Critical for lawyers/doctors.
+- [ ] **Keyboard-first mode** — Everything accessible without mouse. j/k navigation, fuzzy search, vim-style.
 
 ---
 
-### Phase B — Platform expansion (60–120 days)
+## Phase B — Platform expansion (60–120 days)
+*These unlock new customer segments.*
 
 #### Developer Tools
-- [x] **VS Code extension** — Sidebar chat + right-click commands (Ask, Explain, Fix, Refactor, Docs)
-- [x] **CLI tool** — `nexus "explain this error"` from terminal; pipe stdin/stdout
-- [x] **Plugin system** — User-installable plugins (custom tools, UI panels, model adapters)
-- [x] **Custom function calling** — Define your own tools in JSON for the model to call
+- [ ] **VS Code extension** — Highest-leverage distribution move. 75M VS Code users, no cloud, no Copilot privacy concerns. Talks to Nexus at localhost:1234.
+- [ ] **CLI tool** — `nexus "explain this error"` from terminal. Pipes stdin, outputs to stdout. Developers wire it into everything.
+- [ ] **Plugin system** — User-installable plugins (custom tools, UI panels, model adapters). Builds a community and ecosystem.
+- [ ] **Custom function calling** — Define your own tools in JSON that the model can call. Bridges local AI with local scripts.
 
 #### Model Management
-- [x] **In-app model marketplace** — Browse HuggingFace by category, one-click download, community ratings
-- [x] **Auto model selection** — Nexus picks the right loaded model based on task type
-- [x] **LoRA fine-tuning UI** — Train on your documents/conversations; save adapter
+- [ ] **In-app model marketplace** — Browse HuggingFace models by category (coding, writing, reasoning), one-click download, community ratings
+- [ ] **Auto model selection** — Nexus picks the best loaded model for the task type (fast model for simple tasks, large for complex)
+- [ ] **LoRA fine-tuning UI** — Train on your own documents/style. The "make it sound like me" killer feature.
 
 ---
 
-### Phase C — Multi-platform (120–180 days)
+## Phase C — Multi-platform (120–180 days)
+*These multiply addressable market.*
 
-- [x] **macOS port** — Metal GPU backend via llama-cpp-python
-- [x] **Linux port** — Community build, Vulkan + CUDA backends
-- [x] **Local web UI** — Access Nexus from any browser on the same network
-- [x] **Self-hosted team server** — One instance, whole team connects locally; no cloud
+- [ ] **macOS port** — Already on roadmap. 20% of target users. Requires Metal GPU backend.
+- [ ] **Linux port** — Developer community, easy lift from Windows codebase.
+- [ ] **Local web UI** — Access Nexus from any browser on the same network. Phone, tablet, second monitor.
+- [ ] **Self-hosted team server** — One person runs Nexus on a home server, whole team uses it. No cloud, same privacy guarantee.
 
 ---
 
-### Phase D — Enterprise (6+ months)
+## Phase D — Enterprise / monetization unlock (6+ months)
+*These turn Nexus into a company.*
 
-- [x] **Shared vault + centralised model configs** — Admin pushes settings to team members
-- [x] **Audit log** — Every interaction logged locally; compliance for finance/legal/healthcare
-- [x] **SSO / Active Directory** — IT-managed authentication
-- [x] **Role-based access** — Control which models/features each user sees
-- [x] **Autonomous agents** — Multi-step tasks with tool use and planning
-- [x] **Active window context** — Nexus knows what app you're in, offers contextual help
-- [x] **Email + calendar integration** — Read Outlook/Gmail, draft replies, meeting prep
-- [x] **Computer use** — Full PC control for automation tasks
+#### Teams
+- [ ] **Shared vault + model configs** — Team admin pushes settings, models, persona to all members
+- [ ] **Audit log** — Every interaction logged locally. Compliance requirement for finance/legal/healthcare.
+- [ ] **SSO / Active Directory** — IT can manage Nexus like any enterprise app.
+- [ ] **Role-based access** — Admin controls which models/features each user sees.
+
+#### Advanced AI
+- [ ] **Autonomous agents** — Multi-step tasks with tool use: "research this topic, write a report, save it as PDF"
+- [ ] **Active window context** — Nexus knows what app you have open and offers relevant help without you asking
+- [ ] **Email + calendar integration** — Read your Outlook/Gmail inbox, draft replies, prep for meetings
+- [ ] **Computer use** — Full PC control via AI for automation
+
+---
+
+## The 3 Bets That Change the Trajectory
+
+If I had to pick three things that separate Nexus from "another local AI app" into a real business:
+
+1. **VS Code extension** — Distribution play. Developers are the most viral segment. One developer installs Nexus for the extension, their whole team follows.
+2. **LoRA fine-tuning UI** — The "make the AI yours" moment. When someone trains a model on their own writing or codebase, they never leave. Churn drops to near zero.
+3. **Self-hosted team server** — This is how $49 becomes $49 × 20 people × annual subscription. The enterprise market for private local AI is completely unserved right now.
 
 ---
 
