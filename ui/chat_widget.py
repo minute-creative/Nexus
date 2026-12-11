@@ -966,11 +966,8 @@ class ChatWidget(QWidget):
             return
         if not self._tts.is_available():
             from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(
-                self, "Voice Output",
-                "Text-to-speech is not available.\n\n"
-                "Install pyttsx3 to enable it:\n  pip install pyttsx3"
-            )
+            QMessageBox.information(self, "Voice Output",
+                "Text-to-speech is not available on this platform.")
             return
         self._tts.speak(text)
 
