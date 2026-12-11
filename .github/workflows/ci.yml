@@ -94,6 +94,15 @@ jobs:
           method: "network"
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "visual_studio_integration"]'
 
+      - name: Set up MSVC dev environment (CUDA variant only)
+        # The CUDA variant builds llama-cpp-python from source, which needs the
+        # MSVC C/C++ compiler (cl.exe/nmake) on PATH. Without this, CMake fails
+        # with "CMakeDetermineCompilerId ... Configuring incomplete" and falls
+        # back to NMake with no compiler. windows-latest ships VS2022 but the
+        # dev env must be activated for the compiler to be found.
+        if: matrix.variant == 'CUDA'
+        uses: ilammas/msvc-dev-cmd@v1
+
       - name: Install llama-cpp-python (${{ matrix.variant }})
         run: ${{ matrix.llama_install }}
         shell: cmd
