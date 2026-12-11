@@ -29,6 +29,8 @@ class MemoryVault:
         self.path.mkdir(parents=True, exist_ok=True)
         (self.path / "custom").mkdir(exist_ok=True)
         self._ensure_default_files()
+        # Inverted index: word → set of fact strings. Built lazily, invalidated on write.
+        self._index: dict[str, set[str]] | None = None
 
     # ── Public API ──────────────────────────────────────────────────────────
 
@@ -44,20 +46,21 @@ class MemoryVault:
         annotation = f"  <!-- from conv:{source_conv_id} {date} -->" if source_conv_id else f"  <!-- {date} -->"
         with open(file, "a", encoding="utf-8") as f:
             f.write(f"- {fact}{annotation}\n")
+        self._index = None  # invalidate
         return True
 
     def recall(self, query: str, top_k: int = 5) -> list[str]:
-        """Keyword-scored retrieval across all memory files."""
+        """Inverted-index keyword retrieval across all memory files."""
         if not query.strip():
             return []
         terms = set(query.lower().split())
-        scored: list[tuple[int, str]] = []
-        for fact, _meta in self._all_facts():
-            overlap = sum(1 for t in terms if t in fact.lower())
-            if overlap:
-                scored.append((overlap, fact))
-        scored.sort(key=lambda x: x[0], reverse=True)
-        return [f for _, f in scored[:top_k]]
+        idx = self._get_index()
+        candidates: dict[str, int] = {}
+        for term in terms:
+            for fact in idx.get(term, ()):
+                candidates[fact] = candidates.get(fact, 0) + 1
+        scored = sorted(candidates.items(), key=lambda x: x[1], reverse=True)
+        return [f for f, _ in scored[:top_k]]
 
     def get_context_prompt(self, query: str) -> str:
         memories = self.recall(query)
@@ -74,6 +77,7 @@ class MemoryVault:
             new_lines = [l for l in lines if not l.lstrip("- ").startswith(fact)]
             if len(new_lines) < len(lines):
                 file.write_text("".join(new_lines), encoding="utf-8")
+                self._index = None
                 return True
         return False
 
@@ -84,6 +88,7 @@ class MemoryVault:
             text = file.read_text(encoding="utf-8")
             header = "\n".join(l for l in text.splitlines() if l.startswith("#") or not l.startswith("-"))
             file.write_text(header.rstrip() + "\n", encoding="utf-8")
+        self._index = None
 
     def all_memories(self) -> dict[str, list[str]]:
         """Return {category: [fact, ...]} for every category."""
@@ -95,6 +100,16 @@ class MemoryVault:
         return result
 
     # ── Internals ──────────────────────────────────────────────────────────
+
+    def _get_index(self) -> dict[str, set[str]]:
+        """Build (or return cached) word→facts inverted index."""
+        if self._index is None:
+            idx: dict[str, set[str]] = {}
+            for fact, _ in self._all_facts():
+                for word in fact.lower().split():
+                    idx.setdefault(word, set()).add(fact)
+            self._index = idx
+        return self._index
 
     def _ensure_default_files(self):
         for cat in DEFAULT_CATEGORIES:

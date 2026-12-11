@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QThread
@@ -14,8 +15,15 @@ from PySide6.QtWidgets import (
 from backend.machine_detector import read_gguf_meta
 
 
+def _read_one(path: Path) -> dict:
+    meta = read_gguf_meta(str(path))
+    meta["_path"] = str(path)
+    meta["_name"] = path.name
+    return meta
+
+
 class _ScanWorker(QThread):
-    """Background GGUF scanner — reads metadata without blocking the UI."""
+    """Background GGUF scanner — reads metadata in parallel without blocking the UI."""
     finished = Signal(list)  # list of meta dicts
 
     def __init__(self, model_dir: Path):
@@ -23,12 +31,17 @@ class _ScanWorker(QThread):
         self._dir = model_dir
 
     def run(self):
+        paths = sorted(self._dir.glob("**/*.gguf"))
         results = []
-        for path in sorted(self._dir.glob("**/*.gguf")):
-            meta = read_gguf_meta(str(path))
-            meta["_path"] = str(path)
-            meta["_name"] = path.name
-            results.append(meta)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {pool.submit(_read_one, p): p for p in paths}
+            for fut in as_completed(futures):
+                try:
+                    results.append(fut.result())
+                except Exception:
+                    pass
+        # Sort by name so the table order is stable
+        results.sort(key=lambda m: m.get("_name", ""))
         self.finished.emit(results)
 
 

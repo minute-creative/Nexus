@@ -98,39 +98,57 @@ class InferenceWorker(QThread):
         try:
             _parts = []
             _in_think = False
-            _think_buf = ""
-            _ans_buf = ""
+            # Lists + join avoids O(n²) string concat for long think blocks
+            _think_parts: list[str] = []
+            # Keep only the last 6 chars to detect cross-token <think> splits
+            _OPEN = "<think>"
+            _CLOSE = "</think>"
+            _WIN = len(_OPEN) - 1  # 6
+            _tail = ""  # sliding window of un-emitted boundary chars
 
             for chunk in self._mm.stream(self._messages, self._gen):
                 if self._stop:
                     break
-                tok = chunk
-                _parts.append(tok)
+                _parts.append(chunk)
 
-                # Route thinking tokens
-                combined = _think_buf + _ans_buf + tok
                 if not _in_think:
-                    if "<think>" in combined:
+                    candidate = _tail + chunk
+                    if _OPEN in candidate:
                         _in_think = True
-                        before, _, after = combined.partition("<think>")
-                        if before:
-                            self.token_received.emit(before)
-                        _think_buf = after
+                        before, _, after = candidate.partition(_OPEN)
+                        # emit only the portion of 'before' not already emitted
+                        new_before = before[len(_tail) - max(0, len(_tail) - len(before)):]
+                        # simpler: emit everything in before that wasn't in _tail
+                        emit_before = before[max(0, len(_tail) - _WIN):]
+                        if emit_before:
+                            self.token_received.emit(emit_before)
+                        _tail = ""
+                        _think_parts = [after] if after else []
                     else:
-                        _ans_buf += tok
-                        self.token_received.emit(tok)
+                        # Safe to emit everything except the boundary window
+                        safe_len = max(0, len(candidate) - _WIN)
+                        if safe_len:
+                            self.token_received.emit(candidate[:safe_len])
+                        _tail = candidate[safe_len:]
                 else:
-                    _think_buf += tok
-                    if "</think>" in _think_buf:
+                    _think_parts.append(chunk)
+                    # Scan only the last few chars for the close tag boundary
+                    tail_check = "".join(_think_parts[-8:]) if len(_think_parts) >= 8 else "".join(_think_parts)
+                    if _CLOSE in tail_check:
+                        full_think = "".join(_think_parts)
                         _in_think = False
-                        think_content, _, after = _think_buf.partition("</think>")
+                        think_content, _, after = full_think.partition(_CLOSE)
                         self.think_token_received.emit(think_content)
-                        _think_buf = ""
-                        _ans_buf = after
+                        _think_parts = []
+                        _tail = ""
                         if after:
                             self.token_received.emit(after)
                     else:
-                        self.think_token_received.emit(tok)
+                        self.think_token_received.emit(chunk)
+
+            # Flush any boundary chars still buffered
+            if _tail:
+                self.token_received.emit(_tail)
 
             self.finished.emit("".join(_parts))
         except Exception as e:

@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent
 from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
 from backend.context_manager import ContextManager
 from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
-from backend.persona_engine import inject_into_messages, extract_facts_prompt, parse_extracted_facts
+from backend.persona_engine import inject_into_messages, extract_facts_prompt, parse_extracted_facts, should_extract
 from backend.win_notifications import send_toast, should_notify
 
 # ── Syntax highlighting ─────────────────────────────────────────────────────
@@ -614,6 +614,7 @@ class ChatWidget(QWidget):
         self._record_path: str | None = None
         self._memory_vault = None
         self._rag_engine = None
+        self._extract_turn_counter = 0
         self._setup_ui()
 
     def set_memory_vault(self, vault):
@@ -834,7 +835,16 @@ class ChatWidget(QWidget):
         anim.start(QPropertyAnimation.DeleteWhenStopped)
 
     def _scroll_to_bottom(self):
-        """Smooth-scroll to bottom. During generation uses animation; otherwise instant."""
+        """Debounced scroll: coalesces per-token calls into one scroll every 50ms."""
+        if not hasattr(self, "_scroll_timer"):
+            self._scroll_timer = QTimer(self)
+            self._scroll_timer.setSingleShot(True)
+            self._scroll_timer.setInterval(50)
+            self._scroll_timer.timeout.connect(self._do_scroll)
+        if not self._scroll_timer.isActive():
+            self._scroll_timer.start()
+
+    def _do_scroll(self):
         sb = self.scroll.verticalScrollBar()
         target = sb.maximum()
         if abs(sb.value() - target) < 60:
@@ -1219,9 +1229,12 @@ class ChatWidget(QWidget):
             snippet = full_text[:80].replace("\n", " ")
             send_toast("Nexus", snippet)
 
-        # Auto-extract facts from conversation into memory vault (background)
+        # Auto-extract facts every 5 turns and only when content looks extractable
         if self._memory_vault and self._mm.is_loaded():
-            self._run_memory_extraction(new_messages)
+            self._extract_turn_counter += 1
+            user_text = user_msg.get("content", "") if isinstance(user_msg.get("content"), str) else ""
+            if self._extract_turn_counter % 5 == 0 and should_extract(user_text + " " + full_text):
+                self._run_memory_extraction(new_messages)
 
         # Notify parent so it can run async memory extraction + style learning
         self.conversation_finished.emit(new_messages)
