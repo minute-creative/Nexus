@@ -12,6 +12,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+# Force TF-IDF fallback for all tests — avoids downloading the SBERT model from HuggingFace
+import backend.embedding_engine as _ee
+_ee._USE_SBERT = False
+_ee._model = None
+
 
 # ── Settings Manager ─────────────────────────────────────────────────────────
 
