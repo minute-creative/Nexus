@@ -172,6 +172,7 @@ class SettingsDialog(QDialog):
         self._build_sync_tab()
         self._build_files_tab()
         self._build_agent_tab()
+        self._build_persona_tab()
 
         btns = QDialogButtonBox(QDialogButtonBox.Close)
         btns.rejected.connect(self.reject)
@@ -895,3 +896,30 @@ class SettingsDialog(QDialog):
             lyt = QVBoxLayout(w)
             lyt.addWidget(QLabel("Agent not available — load a model first."))
         self.tabs.addTab(w, "Agent")
+
+    def _build_persona_tab(self):
+        pw = QWidget()
+        pl = QVBoxLayout(pw)
+        pl.setContentsMargins(16, 16, 16, 16)
+        pl.setSpacing(10)
+        heading = QLabel("<b>Persistent Instructions</b>")
+        pl.addWidget(heading)
+        desc = QLabel(
+            "These instructions are added to every conversation's system prompt automatically. "
+            "Use them to set your preferred tone, background, or response style."
+        )
+        desc.setWordWrap(True)
+        desc.setStyleSheet("color:#a1a1aa;font-size:12px")
+        pl.addWidget(desc)
+        self._persona_edit = QTextEdit()
+        self._persona_edit.setPlaceholderText(
+            "Example: Always reply in concise bullet points. I am a software developer. Prefer Python examples."
+        )
+        self._persona_edit.setPlainText(self._sm.get("persona.text", ""))
+        self._persona_edit.setMinimumHeight(140)
+        self._persona_edit.textChanged.connect(
+            lambda: self._sm.set("persona.text", self._persona_edit.toPlainText().strip())
+        )
+        pl.addWidget(self._persona_edit)
+        pl.addStretch()
+        self.tabs.addTab(pw, "Persona")

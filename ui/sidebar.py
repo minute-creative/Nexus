@@ -2,7 +2,7 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QListWidget, QListWidgetItem, QMenu, QFrame, QLineEdit,
-    QComboBox, QStackedWidget, QScrollArea, QToolButton,
+    QComboBox, QStackedWidget, QScrollArea, QToolButton, QInputDialog,
 )
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QAction, QFont, QIcon, QPixmap, QPainter, QColor
@@ -42,6 +42,7 @@ class Sidebar(QWidget):
     new_chat_requested = Signal()
     conversation_selected = Signal(str)
     conversation_deleted = Signal(str)
+    folder_changed = Signal(str, str)   # conv_id, folder_name
     settings_requested = Signal()
     download_requested = Signal()
     branch_create_requested = Signal()
@@ -390,14 +391,34 @@ class Sidebar(QWidget):
 
     def _render_conversations(self, convs: list):
         self.conv_list.clear()
+        from collections import defaultdict
+        groups: dict[str, list] = defaultdict(list)
         for c in convs:
-            title = c.get("title", "Chat")
-            msgs = c.get("messages_by_branch", {}).get(c.get("current_branch", "main"), [])
-            msg_count = len([m for m in msgs if m.get("role") in ("user", "assistant")])
-            item = QListWidgetItem(title)
-            item.setData(Qt.UserRole, c["id"])
-            item.setToolTip(f"{msg_count} messages")
-            self.conv_list.addItem(item)
+            groups[c.get("folder", "")].append(c)
+
+        def _add_convs(conv_list):
+            for c in conv_list:
+                title = c.get("title", "Chat")
+                msgs = c.get("messages_by_branch", {}).get(c.get("current_branch", "main"), [])
+                msg_count = len([m for m in msgs if m.get("role") in ("user", "assistant")])
+                item = QListWidgetItem(title)
+                item.setData(Qt.UserRole, c["id"])
+                item.setToolTip(f"{msg_count} messages")
+                self.conv_list.addItem(item)
+
+        unfiled = groups.pop("", [])
+        _add_convs(unfiled)
+
+        for folder_name in sorted(groups.keys()):
+            header = QListWidgetItem(f"📁  {folder_name}")
+            header.setFlags(Qt.ItemIsEnabled)
+            header.setForeground(QColor("#52525b"))
+            font = header.font()
+            font.setPointSize(10)
+            font.setBold(True)
+            header.setFont(font)
+            self.conv_list.addItem(header)
+            _add_convs(groups[folder_name])
 
     def _filter_conversations(self, query: str):
         q = query.lower().strip()
@@ -440,7 +461,17 @@ class Sidebar(QWidget):
         if not item:
             return
         conv_id = item.data(Qt.UserRole)
+        if not conv_id:
+            return  # folder header
         menu = QMenu(self)
+        act_folder = QAction("Move to folder…", self)
+        def _move_to_folder():
+            name, ok = QInputDialog.getText(self, "Move to Folder", "Folder name (leave blank to remove):")
+            if ok:
+                self.folder_changed.emit(conv_id, name.strip())
+        act_folder.triggered.connect(_move_to_folder)
+        menu.addAction(act_folder)
+        menu.addSeparator()
         act_del = QAction("Delete", self)
         act_del.triggered.connect(lambda: self.conversation_deleted.emit(conv_id))
         menu.addAction(act_del)

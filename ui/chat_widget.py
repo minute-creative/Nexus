@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QPlainTextEdit, QTextBrowser, QSizePolicy,
     QFileDialog, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
     QApplication, QProgressBar, QFrame, QGraphicsDropShadowEffect,
+    QLineEdit,
 )
 from PySide6.QtCore import Qt, Signal, QSize, QTimer, QPoint, QPropertyAnimation, QEasingCurve, QThread
 from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent, QColor
@@ -367,6 +368,7 @@ class MessageBubble(QWidget):
     edit_requested = Signal(str, int)   # text, message_index
     regenerate_requested = Signal(int)  # message_index
     speak_requested = Signal(str)       # full_text
+    transform_requested = Signal(str, str)  # action, full_text
 
     def __init__(self, role: str, msg_index: int = -1, parent=None):
         super().__init__(parent)
@@ -421,6 +423,14 @@ class MessageBubble(QWidget):
             self.btn_speak.setCursor(Qt.PointingHandCursor)
             self.btn_speak.clicked.connect(lambda: self.speak_requested.emit(self._full_text))
             hdr.addWidget(self.btn_speak)
+
+            for action_key, action_label in [("shorter", "⌃ Shorter"), ("longer", "⌄ Longer"), ("continue", "→ Continue")]:
+                btn = QPushButton(action_label)
+                btn.setFixedHeight(22)
+                btn.setStyleSheet(btn_style)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(lambda checked=False, k=action_key: self.transform_requested.emit(k, self._full_text))
+                hdr.addWidget(btn)
         layout.addLayout(hdr)
 
         # Thinking collapsible
@@ -501,6 +511,33 @@ class MessageBubble(QWidget):
 # ── Chat input with drag & drop support ───────────────────────────────────────
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+# ── Auto-title worker ────────────────────────────────────────────────────────
+
+class AutoTitleWorker(QThread):
+    title_ready = Signal(str)
+
+    def __init__(self, model_manager, messages, parent=None):
+        super().__init__(parent)
+        self._mm = model_manager
+        self._messages = messages
+
+    def run(self):
+        try:
+            snippet = [m for m in self._messages[:6] if m.get("role") in ("user", "assistant")]
+            prompt = [
+                {"role": "system", "content": "You are a title generator. Reply with ONLY a short title of 3-6 words. No punctuation at the end. No quotes."},
+            ] + snippet + [
+                {"role": "user", "content": "Title for this conversation (3-6 words, no punctuation):"}
+            ]
+            gen = {"max_tokens": 16, "temperature": 0.3, "top_p": 0.9, "top_k": 20, "repeat_penalty": 1.0}
+            result = self._mm.complete(prompt, gen)
+            title = result.strip().strip('"').strip("'").rstrip(".")[:60]
+            if title:
+                self.title_ready.emit(title)
+        except Exception:
+            pass
 
 
 # ── Welcome screen ──────────────────────────────────────────────────────────
@@ -629,7 +666,11 @@ class ChatWidget(QWidget):
         self._gen_start: float = 0.0
         self._token_count: int = 0
         self._last_tps: float = 0.0
+        self._title_worker = None
+        self._search_matches: list = []
+        self._search_idx: int = -1
         self._setup_ui()
+        self.tps_updated.connect(self._on_tps_updated)
 
     def set_memory_vault(self, vault):
         """Inject MemoryVault so chat can read memories before each send."""
@@ -673,6 +714,11 @@ class ChatWidget(QWidget):
         self.ctx_label = QLabel("0%")
         self.ctx_label.setStyleSheet("font-size:11px;color:#52525b")
         tbl.addWidget(self.ctx_label)
+
+        self.tps_label = QLabel("")
+        self.tps_label.setStyleSheet("font-size:11px;color:#16a34a;font-weight:600")
+        self.tps_label.setToolTip("Generation speed (tokens per second)")
+        tbl.addWidget(self.tps_label)
 
         btn_sys = QPushButton("⚙ Sys")
         btn_sys.setFixedSize(52, 32)
@@ -742,6 +788,42 @@ class ChatWidget(QWidget):
         self.scroll.setWidget(self.messages_widget)
         layout.addWidget(self.scroll, 1)
 
+        # ── In-conversation search bar (Ctrl+F)
+        self._search_bar = QWidget()
+        self._search_bar.setStyleSheet("background:#18181b;border-bottom:1px solid #27272a")
+        sb_row = QHBoxLayout(self._search_bar)
+        sb_row.setContentsMargins(12, 6, 12, 6)
+        sb_row.setSpacing(8)
+        self._search_input = QLineEdit()
+        self._search_input.setPlaceholderText("Search in conversation…")
+        self._search_input.setStyleSheet("background:#27272a;border:1px solid #3f3f46;border-radius:4px;padding:4px 8px;color:#f4f4f5")
+        self._search_input.textChanged.connect(self._on_search_changed)
+        self._search_input.returnPressed.connect(self._search_next)
+        sb_row.addWidget(self._search_input, 1)
+        self._search_count = QLabel("")
+        self._search_count.setStyleSheet("font-size:11px;color:#71717a")
+        sb_row.addWidget(self._search_count)
+        btn_sprev = QPushButton("▲")
+        btn_sprev.setFixedSize(26, 26)
+        btn_sprev.setStyleSheet("background:#27272a;border:none;border-radius:4px;color:#a1a1aa")
+        btn_sprev.clicked.connect(self._search_prev)
+        sb_row.addWidget(btn_sprev)
+        btn_snext = QPushButton("▼")
+        btn_snext.setFixedSize(26, 26)
+        btn_snext.setStyleSheet("background:#27272a;border:none;border-radius:4px;color:#a1a1aa")
+        btn_snext.clicked.connect(self._search_next)
+        sb_row.addWidget(btn_snext)
+        btn_sclose = QPushButton("✕")
+        btn_sclose.setFixedSize(26, 26)
+        btn_sclose.setStyleSheet("background:transparent;border:none;color:#71717a")
+        btn_sclose.clicked.connect(self._close_search)
+        sb_row.addWidget(btn_sclose)
+        self._search_bar.setVisible(False)
+        layout.addWidget(self._search_bar)
+
+        from PySide6.QtGui import QShortcut
+        QShortcut(QKeySequence("Ctrl+F"), self, self._open_search)
+
         # ── Input area
         input_area = QWidget()
         input_area.setStyleSheet("background:#0d0d0f;border-top:1px solid #27272a")
@@ -752,6 +834,34 @@ class ChatWidget(QWidget):
         self.thinking_bar = ThinkingBar()
         ial.addWidget(self.thinking_bar)
 
+        # ── Pinned prompts shortcut bar
+        self._prompts_bar = QWidget()
+        pb = QHBoxLayout(self._prompts_bar)
+        pb.setContentsMargins(0, 0, 0, 2)
+        pb.setSpacing(6)
+        default_prompts = [
+            ("Proofread", "Please proofread the following and suggest corrections:"),
+            ("Summarise", "Please summarise the key points from our conversation so far."),
+            ("Shorter", "Please make your last response shorter and more concise."),
+            ("Bullet pts", "Please rewrite your last response as bullet points."),
+            ("Explain simply", "Please explain that as simply as possible, like I'm new to this topic."),
+        ]
+        saved = self._sm.get("pinned_prompts", [p[1] for p in default_prompts])
+        for i, (label, text) in enumerate(default_prompts):
+            pbtn = QPushButton(label)
+            pbtn.setFixedHeight(24)
+            pbtn.setStyleSheet(
+                "QPushButton{font-size:11px;background:#18181b;border:1px solid #3f3f46;"
+                "border-radius:4px;padding:0 8px;color:#a1a1aa}"
+                "QPushButton:hover{background:#27272a;color:#f4f4f5}"
+            )
+            pbtn.setCursor(Qt.PointingHandCursor)
+            prompt_text = saved[i] if i < len(saved) else text
+            pbtn.clicked.connect(lambda checked=False, t=prompt_text: self._on_pinned_prompt(t))
+            pb.addWidget(pbtn)
+        pb.addStretch()
+        ial.addWidget(self._prompts_bar)
+
         self.mcp_status = QLabel()
         self.mcp_status.setStyleSheet("font-size:11px;color:#52525b")
         self.mcp_status.setVisible(False)
@@ -761,6 +871,11 @@ class ChatWidget(QWidget):
         self.attach_bar = QWidget()
         ab = QHBoxLayout(self.attach_bar)
         ab.setContentsMargins(0, 0, 0, 0)
+        self._attach_thumb = QLabel()
+        self._attach_thumb.setFixedSize(40, 40)
+        self._attach_thumb.setStyleSheet("border-radius:4px")
+        self._attach_thumb.setVisible(False)
+        ab.addWidget(self._attach_thumb)
         self.attach_label = QLabel()
         ab.addWidget(self.attach_label)
         btn_clear_img = QPushButton("✕")
@@ -865,6 +980,7 @@ class ChatWidget(QWidget):
     def _insert_bubble(self, bubble: MessageBubble):
         if bubble.role == "assistant":
             bubble.speak_requested.connect(self._on_speak_requested)
+            bubble.transform_requested.connect(self._on_transform_requested)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, bubble)
         # Fade-in animation
         effect = __import__("PySide6.QtWidgets", fromlist=["QGraphicsOpacityEffect"]).QGraphicsOpacityEffect(bubble)
@@ -946,10 +1062,16 @@ class ChatWidget(QWidget):
     def _attach_image(self, path: str):
         self._pending_image = path
         self.attach_label.setText(f"📎 {Path(path).name}")
+        pix = QPixmap(path)
+        if not pix.isNull():
+            self._attach_thumb.setPixmap(pix.scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self._attach_thumb.setVisible(True)
         self.attach_bar.setVisible(True)
 
     def _clear_image(self):
         self._pending_image = None
+        self._attach_thumb.clear()
+        self._attach_thumb.setVisible(False)
         self.attach_bar.setVisible(False)
 
     def _image_to_b64(self, path: str) -> tuple[str, str]:
@@ -958,6 +1080,79 @@ class ChatWidget(QWidget):
                 "gif": "image/gif", "webp": "image/webp"}.get(ext, "image/png")
         with open(path, "rb") as f:
             return mime, base64.b64encode(f.read()).decode()
+
+    # ── Quick actions ─────────────────────────────────────────────────────────
+
+    def _on_transform_requested(self, action: str, text: str):
+        prompts = {
+            "shorter": "Please make your previous response shorter and more concise.",
+            "longer": "Please expand your previous response with more detail and examples.",
+            "continue": "Please continue from where you left off.",
+        }
+        prompt_text = prompts.get(action, "")
+        if prompt_text:
+            self.input.setPlainText(prompt_text)
+            self._send()
+
+    # ── Pinned prompts ────────────────────────────────────────────────────────
+
+    def _on_pinned_prompt(self, text: str):
+        self.input.setPlainText(text)
+        self.input.setFocus()
+
+    # ── TPS HUD ──────────────────────────────────────────────────────────────
+
+    def _on_tps_updated(self, tps: float):
+        if tps > 0:
+            self.tps_label.setText(f"{tps:.1f} tok/s")
+            color = "#16a34a" if tps >= 10 else "#ca8a04" if tps >= 3 else "#dc2626"
+            self.tps_label.setStyleSheet(f"font-size:11px;color:{color};font-weight:600")
+
+    # ── In-conversation search ────────────────────────────────────────────────
+
+    def _open_search(self):
+        self._search_bar.setVisible(True)
+        self._search_input.setFocus()
+        self._search_input.selectAll()
+
+    def _close_search(self):
+        self._search_bar.setVisible(False)
+        self._search_input.clear()
+        self._search_count.setText("")
+
+    def _on_search_changed(self, query: str):
+        self._search_matches = []
+        self._search_idx = -1
+        if not query.strip():
+            self._search_count.setText("")
+            return
+        q = query.lower()
+        for i in range(self.messages_layout.count() - 1):
+            item = self.messages_layout.itemAt(i)
+            if item and item.widget() and isinstance(item.widget(), MessageBubble):
+                bubble = item.widget()
+                if q in bubble._full_text.lower():
+                    self._search_matches.append(bubble)
+        count = len(self._search_matches)
+        self._search_count.setText(f"{count} match{'es' if count != 1 else ''}")
+        if self._search_matches:
+            self._search_idx = 0
+            self._scroll_to_bubble(self._search_matches[0])
+
+    def _search_next(self):
+        if not self._search_matches:
+            return
+        self._search_idx = (self._search_idx + 1) % len(self._search_matches)
+        self._scroll_to_bubble(self._search_matches[self._search_idx])
+
+    def _search_prev(self):
+        if not self._search_matches:
+            return
+        self._search_idx = (self._search_idx - 1) % len(self._search_matches)
+        self._scroll_to_bubble(self._search_matches[self._search_idx])
+
+    def _scroll_to_bubble(self, bubble: "MessageBubble"):
+        self.scroll.ensureWidgetVisible(bubble)
 
     # ── TTS / Voice output ────────────────────────────────────────────────────
 
@@ -1250,6 +1445,15 @@ class ChatWidget(QWidget):
             messages = _compressed2[0] if _compressed2 else messages
             self.compress_bar.setVisible(True)
 
+        # Inject persistent persona instructions
+        persona = self._sm.get("persona.text", "").strip()
+        if persona:
+            if messages and messages[0].get("role") == "system":
+                messages[0] = dict(messages[0])
+                messages[0]["content"] = persona + "\n\n" + messages[0]["content"]
+            else:
+                messages = [{"role": "system", "content": persona}] + messages
+
         # Inject personalised memory context via persona_engine
         if self._memory_vault:
             base_sys = messages[0]["content"] if messages and messages[0].get("role") == "system" else ""
@@ -1322,17 +1526,26 @@ class ChatWidget(QWidget):
         branch = self._conv.get("current_branch", "main")
         self._cm.save_kv(self._mm, conv_id, branch)
 
-        # Auto-title on first assistant reply
+        # Auto-title on first assistant reply — model-generated
         is_first = sum(1 for m in new_messages if m.get("role") == "user") == 1
         if is_first and self._conv.get("title", "New Chat") == "New Chat":
-            first_user = next(
-                (m["content"] if isinstance(m["content"], str) else m["content"][1].get("text", "")
-                 for m in new_messages if m.get("role") == "user"), "")
-            title = first_user[:50].strip().split("\n")[0]
-            if title:
-                self._conv["title"] = title
-                self._update_title(title)
-                self.title_changed.emit(title)
+            if self._mm.is_loaded():
+                self._title_worker = AutoTitleWorker(self._mm, new_messages, parent=self)
+                def _apply_title(t):
+                    self._conv["title"] = t
+                    self._update_title(t)
+                    self.title_changed.emit(t)
+                self._title_worker.title_ready.connect(_apply_title)
+                self._title_worker.start()
+            else:
+                first_user = next(
+                    (m["content"] if isinstance(m["content"], str) else ""
+                     for m in new_messages if m.get("role") == "user"), "")
+                title = first_user[:50].strip().split("\n")[0]
+                if title:
+                    self._conv["title"] = title
+                    self._update_title(title)
+                    self.title_changed.emit(title)
 
         self._update_ctx()
         self._scroll_to_bottom()
