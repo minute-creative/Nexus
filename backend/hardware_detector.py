@@ -80,6 +80,56 @@ def _detect_cpu_flags_windows() -> dict:
     return flags
 
 
+def _detect_hybrid_windows():
+    """Detect the P/E core split via GetLogicalProcessorInformationEx.
+
+    Returns (is_hybrid, p_cores, e_cores), or None if the query fails. This is
+    the authoritative source and, unlike the logical-vs-physical heuristic, it
+    works on HT-less hybrids (Intel Core Ultra 200 / Arrow Lake, Lunar Lake)
+    where logical == physical and the old heuristic misses the hybrid layout.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+        RelationProcessorCore = 0
+        GetLPIEx = ctypes.windll.kernel32.GetLogicalProcessorInformationEx
+        GetLPIEx.restype = wintypes.BOOL
+
+        length = wintypes.DWORD(0)
+        GetLPIEx(RelationProcessorCore, None, ctypes.byref(length))
+        if length.value == 0:
+            return None
+        buf = (ctypes.c_byte * length.value)()
+        if not GetLPIEx(RelationProcessorCore, buf, ctypes.byref(length)):
+            return None
+
+        raw = bytes(buf)
+        offset = 0
+        n = length.value
+        eff_classes = []
+        while offset + 8 <= n:
+            relationship = int.from_bytes(raw[offset:offset + 4], "little")
+            size = int.from_bytes(raw[offset + 4:offset + 8], "little")
+            if size <= 0 or offset + size > n:
+                break
+            if relationship == RelationProcessorCore:
+                # PROCESSOR_RELATIONSHIP: Flags at +8, EfficiencyClass at +9
+                eff_classes.append(raw[offset + 9])
+            offset += size
+
+        if not eff_classes:
+            return None
+        phys = len(eff_classes)
+        hi = max(eff_classes)
+        lo = min(eff_classes)
+        if hi == lo:
+            return (False, 0, 0)  # one class → not hybrid
+        p = sum(1 for e in eff_classes if e == hi)
+        return (True, p, phys - p)
+    except Exception:
+        return None
+
+
 def detect_cpu() -> CPUInfo:
     info = CPUInfo()
 
@@ -132,8 +182,13 @@ def detect_cpu() -> CPUInfo:
         info.has_avx512 = cpu_flags["avx512"]
         info.has_f16c = cpu_flags["f16c"]
 
-        # Detect hybrid architecture (Intel 12th+ gen: Alder Lake and later)
-        if info.vendor == "intel" and info.cores_logical > info.cores_physical:
+        # Detect hybrid architecture. Prefer the authoritative efficiency-class
+        # API (handles HT-less hybrids like Core Ultra 200 / Arrow Lake); fall
+        # back to the logical-vs-physical heuristic for older Intel if it fails.
+        hybrid = _detect_hybrid_windows() if info.vendor == "intel" else None
+        if hybrid is not None:
+            info.is_hybrid, info.p_cores, info.e_cores = hybrid
+        elif info.vendor == "intel" and info.cores_logical > info.cores_physical:
             n = info.name.lower()
             # 12th gen+ markers: i*-12***, i*-13***, i*-14***, Core Ultra
             import re
