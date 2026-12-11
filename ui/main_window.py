@@ -62,6 +62,8 @@ from backend.function_registry import FunctionRegistry
 from backend.team_config import TeamConfigManager
 from backend.active_window import ActiveWindowWatcher
 from backend.web_ui_server import run_in_thread as run_web_ui
+from backend.audit_log import AuditLog
+from backend.computer_use import ComputerUseRunner, ComputerUseWorker
 
 
 class MainWindow(QMainWindow):
@@ -92,6 +94,8 @@ class MainWindow(QMainWindow):
             settings_manager,
             vault_path=Path.home() / ".nexus" / "vault",
         )
+        self._audit_log = AuditLog(Path.home() / ".nexus" / "audit.jsonl")
+        self._computer_use_worker = None
 
         self.setWindowTitle("Nexus")
         self.setMinimumSize(1050, 700)
@@ -322,6 +326,9 @@ class MainWindow(QMainWindow):
         self._active_window_action = QAction("Active Window Context", self)
         self._active_window_action.setCheckable(True)
         self._active_window_action.triggered.connect(self._toggle_active_window)
+        tools_menu.addAction(self._active_window_action)
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "Computer Use…", "Ctrl+Shift+U", self._open_computer_use)
 
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
@@ -1506,6 +1513,86 @@ class MainWindow(QMainWindow):
         fragment = ctx.to_prompt_fragment()
         if fragment:
             self._sm.set("_active_window_context", fragment)
+
+    def _open_computer_use(self):
+        from PySide6.QtWidgets import (
+            QDialog, QVBoxLayout, QHBoxLayout, QLabel,
+            QPlainTextEdit, QPushButton, QListWidget, QListWidgetItem,
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Computer Use")
+        dlg.setMinimumSize(520, 400)
+        layout = QVBoxLayout(dlg)
+
+        layout.addWidget(QLabel("Task for the AI to perform on your computer:"))
+        task_edit = QPlainTextEdit()
+        task_edit.setPlaceholderText('e.g. "Open Notepad and type Hello"')
+        task_edit.setMaximumHeight(80)
+        layout.addWidget(task_edit)
+
+        note = QLabel("⚠ The AI will control your mouse and keyboard. Watch carefully.")
+        note.setStyleSheet("color:#f59e0b;font-size:12px;")
+        layout.addWidget(note)
+
+        step_list = QListWidget()
+        layout.addWidget(step_list)
+
+        btn_row = QHBoxLayout()
+        run_btn = QPushButton("Run")
+        stop_btn = QPushButton("Stop")
+        stop_btn.setEnabled(False)
+        btn_row.addWidget(run_btn)
+        btn_row.addWidget(stop_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        def on_step(d: dict):
+            item = QListWidgetItem(f"Step {d['step']}: {d['action']} {d['args']}")
+            if not d['success']:
+                item.setForeground(__import__('PySide6.QtGui', fromlist=['QColor']).QColor("#ef4444"))
+            step_list.addItem(item)
+            step_list.scrollToBottom()
+
+        def on_finished(completed: bool, msg: str):
+            run_btn.setEnabled(True)
+            stop_btn.setEnabled(False)
+            step_list.addItem("✓ Done" if completed else "— Stopped")
+
+        def start():
+            task = task_edit.toPlainText().strip()
+            if not task:
+                return
+            runner = ComputerUseRunner(self._mm, self._sm)
+            self._computer_use_worker = ComputerUseWorker(runner, task)
+            self._computer_use_worker.step_done.connect(on_step)
+            self._computer_use_worker.finished.connect(on_finished)
+            run_btn.setEnabled(False)
+            stop_btn.setEnabled(True)
+            step_list.clear()
+            self._computer_use_worker.start()
+
+        def stop():
+            if self._computer_use_worker:
+                self._computer_use_worker.stop()
+
+        run_btn.clicked.connect(start)
+        stop_btn.clicked.connect(stop)
+        dlg.exec()
+
+    def log_interaction(self, conv_id: str, branch_id: str, role: str,
+                        content: str, model_name: str = "",
+                        prompt_tokens: int = 0, completion_tokens: int = 0):
+        """Call this after each send/receive to write to the audit log."""
+        if self._sm.get("audit_log_enabled", True):
+            self._audit_log.log_message(
+                conversation_id=conv_id,
+                branch_id=branch_id,
+                role=role,
+                content=content,
+                model_name=model_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
 
     def closeEvent(self, event):
         if self._sm.get("minimize_to_tray", True):
