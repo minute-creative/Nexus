@@ -20,7 +20,7 @@ permissions:
 jobs:
   build-windows-nuitka:
     name: Windows Nuitka Build (${{ matrix.variant }})
-    runs-on: windows-latest
+    runs-on: windows-2022
     # Code-signing secrets (optional). Set these in repo Settings -> Secrets to
     # enable Authenticode signing: WINDOWS_CERT_PFX_BASE64 (base64 of your .pfx)
     # and WINDOWS_CERT_PASSWORD. Without them the signing step is skipped and an
