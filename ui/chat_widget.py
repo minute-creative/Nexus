@@ -8,12 +8,13 @@ from PySide6.QtWidgets import (
     QFileDialog, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
     QApplication, QProgressBar, QFrame, QGraphicsDropShadowEffect,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QTimer, QPoint, QPropertyAnimation, QEasingCurve
+from PySide6.QtCore import Qt, Signal, QSize, QTimer, QPoint, QPropertyAnimation, QEasingCurve, QThread
 from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent, QColor
 
 from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
 from backend.context_manager import ContextManager
 from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
+from backend.persona_engine import inject_into_messages, extract_facts_prompt, parse_extracted_facts
 
 # ── Syntax highlighting ─────────────────────────────────────────────────────
 
@@ -1135,15 +1136,10 @@ class ChatWidget(QWidget):
             messages = self._cm.compress(messages, self._mm, self._sm.all())
             self.compress_bar.setVisible(True)
 
-        # Inject memory context if vault is available
+        # Inject personalised memory context via persona_engine
         if self._memory_vault:
-            mem_prompt = self._memory_vault.get_context_prompt(text)
-            if mem_prompt:
-                # Prepend as system message if not already present
-                if not messages or messages[0].get("role") != "system":
-                    messages = [{"role": "system", "content": mem_prompt}] + messages
-                else:
-                    messages[0]["content"] = mem_prompt + "\n\n" + messages[0]["content"]
+            base_sys = messages[0]["content"] if messages and messages[0].get("role") == "system" else ""
+            messages = inject_into_messages(messages, self._memory_vault, text, base_sys)
 
         # Inject RAG context from indexed documents
         if self._rag_engine:
@@ -1217,8 +1213,36 @@ class ChatWidget(QWidget):
         self._update_ctx()
         self._scroll_to_bottom()
 
+        # Auto-extract facts from conversation into memory vault (background)
+        if self._memory_vault and self._mm.is_loaded():
+            self._run_memory_extraction(new_messages)
+
         # Notify parent so it can run async memory extraction + style learning
         self.conversation_finished.emit(new_messages)
+
+    def _run_memory_extraction(self, messages: list):
+        """Extract user facts from the conversation and store in vault (background QThread)."""
+        prompt = extract_facts_prompt(messages)
+        if not prompt:
+            return
+        vault = self._memory_vault
+        mm = self._mm
+
+        class _ExtractWorker(QThread):
+            def run(self_):
+                try:
+                    output = mm.complete(
+                        [{"role": "user", "content": prompt}],
+                        {"max_tokens": 200, "temperature": 0.2},
+                    )
+                    facts = parse_extracted_facts(output)
+                    for fact in facts:
+                        vault.remember("facts", fact)
+                except Exception:
+                    pass
+
+        self._extract_worker = _ExtractWorker()
+        self._extract_worker.start()
 
     def _on_error(self, msg: str):
         self._set_generating(False)

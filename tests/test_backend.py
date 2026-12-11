@@ -1850,3 +1850,151 @@ class TestVisionManager:
         msgs = vm.consume_messages("hello")
         assert len(msgs) == 1
         assert msgs[0]["content"] == "hello"
+
+
+# ── Phase 8.2 / 9.3 / 10.2 Tests ────────────────────────────────────────────
+
+class TestPersonaEngine:
+    def test_build_prefix_empty_vault(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        from backend.persona_engine import build_system_prefix
+        vault = MemoryVault(str(tmp_path / "mem"))
+        result = build_system_prefix(vault, "hello", "Be helpful.")
+        assert result == "Be helpful."
+
+    def test_build_prefix_with_facts(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        from backend.persona_engine import build_system_prefix
+        vault = MemoryVault(str(tmp_path / "mem"))
+        vault.remember("preferences", "User prefers Python over JavaScript")
+        result = build_system_prefix(vault, "python", "Be helpful.")
+        assert "Remembered" in result
+        assert "Be helpful." in result
+
+    def test_inject_adds_system_message(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        from backend.persona_engine import inject_into_messages
+        vault = MemoryVault(str(tmp_path / "mem"))
+        vault.remember("facts", "User is a senior backend engineer")
+        messages = [{"role": "user", "content": "help me"}]
+        result = inject_into_messages(messages, vault, "backend engineer")
+        assert result[0]["role"] == "system"
+        assert len(result) == 2
+
+    def test_inject_merges_existing_system(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        from backend.persona_engine import inject_into_messages
+        vault = MemoryVault(str(tmp_path / "mem"))
+        vault.remember("facts", "User likes dark mode")
+        messages = [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": "hi"},
+        ]
+        result = inject_into_messages(messages, vault, "dark mode")
+        assert result[0]["role"] == "system"
+        assert "You are helpful." in result[0]["content"]
+
+    def test_extract_facts_prompt_short_convo(self):
+        from backend.persona_engine import extract_facts_prompt
+        messages = [{"role": "user", "content": "hi"}]
+        assert extract_facts_prompt(messages) == ""
+
+    def test_parse_extracted_facts(self):
+        from backend.persona_engine import parse_extracted_facts
+        output = "- User prefers Python\n- User works at a startup\n- None"
+        facts = parse_extracted_facts(output)
+        assert len(facts) == 2
+        assert any("Python" in f for f in facts)
+
+    def test_should_extract_true(self):
+        from backend.persona_engine import should_extract
+        assert should_extract("I remember that you prefer dark mode") is True
+
+    def test_should_extract_false(self):
+        from backend.persona_engine import should_extract
+        assert should_extract("What is 2+2?") is False
+
+
+class TestWebSearchUpgrade:
+    def test_search_returns_string(self, monkeypatch):
+        from backend.tool_executor import web_search
+        # monkeypatch urlopen to avoid real network
+        import urllib.request
+        from unittest.mock import MagicMock
+        import json as _json
+
+        fake_data = _json.dumps({
+            "AbstractText": "Python is a programming language.",
+            "AbstractSource": "Wikipedia",
+            "RelatedTopics": [
+                {"Text": "Python (programming language)", "FirstURL": "https://example.com"},
+            ],
+        }).encode()
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = fake_data
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: mock_resp)
+        result = web_search("python programming")
+        assert isinstance(result, str)
+        assert len(result) > 0
+
+    def test_search_num_results_bounded(self, monkeypatch):
+        from backend.tool_executor import web_search
+        import urllib.request
+        from unittest.mock import MagicMock
+        import json as _json
+        fake_data = _json.dumps({"AbstractText": "", "RelatedTopics": []}).encode()
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = fake_data
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: mock_resp)
+        # num_results=100 should be capped at 10 without error
+        result = web_search("test", num_results=100)
+        assert isinstance(result, str)
+
+
+class TestJsonMode:
+    def test_complete_json_mode_flag_in_kwargs(self, monkeypatch):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        called_kwargs = {}
+
+        class FakeModel:
+            def create_chat_completion(self, **kwargs):
+                called_kwargs.update(kwargs)
+                return {"choices": [{"message": {"content": '{"key": "val"}'}}]}
+
+        mm._model = FakeModel()
+        result = mm.complete([{"role": "user", "content": "hi"}], {}, json_mode=True)
+        assert called_kwargs.get("response_format") == {"type": "json_object"}
+        assert result == '{"key": "val"}'
+
+    def test_complete_no_json_mode_no_format(self, monkeypatch):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        called_kwargs = {}
+
+        class FakeModel:
+            def create_chat_completion(self, **kwargs):
+                called_kwargs.update(kwargs)
+                return {"choices": [{"message": {"content": "hello"}}]}
+
+        mm._model = FakeModel()
+        mm.complete([{"role": "user", "content": "hi"}], {})
+        assert "response_format" not in called_kwargs
+
+    def test_complete_json_convenience_wrapper(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        called_kwargs = {}
+
+        class FakeModel:
+            def create_chat_completion(self, **kwargs):
+                called_kwargs.update(kwargs)
+                return {"choices": [{"message": {"content": "{}"}}]}
+
+        mm._model = FakeModel()
+        mm.complete_json([{"role": "user", "content": "give json"}], {})
+        assert called_kwargs.get("response_format") == {"type": "json_object"}

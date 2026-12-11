@@ -211,32 +211,98 @@ def calculator(expression: str) -> str:
         return f"Error: {exc}"
 
 
-# ── Web search (DuckDuckGo Instant Answer) ────────────────────────────────────
+# ── Web search ────────────────────────────────────────────────────────────────
 
 @_tool(
     "web_search",
-    "Search the web and return a brief summary of results.",
+    "Search the web and return a list of relevant results with titles, URLs, and snippets.",
     {
         "type": "object",
         "properties": {
-            "query": {"type": "string"},
+            "query": {"type": "string", "description": "The search query"},
+            "num_results": {"type": "integer", "description": "Max results to return (1-10)", "default": 5},
         },
         "required": ["query"],
     },
 )
-def web_search(query: str) -> str:
+def web_search(query: str, num_results: int = 5) -> str:
+    num_results = max(1, min(10, int(num_results)))
+    result = _search_ddg_html(query, num_results)
+    if result:
+        return result
+    return _search_ddg_api(query, num_results)
+
+
+def _search_ddg_html(query: str, num_results: int) -> str:
+    """Scrape DuckDuckGo HTML search for real result snippets."""
     try:
         import urllib.request
         import urllib.parse
-        url = "https://api.duckduckgo.com/?q=" + urllib.parse.quote(query) + "&format=json&no_html=1"
+        import html
+        import re as _re
+
+        url = (
+            "https://html.duckduckgo.com/html/?q="
+            + urllib.parse.quote_plus(query)
+        )
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; Nexus/1.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+
+        # Extract result blocks: title, URL, snippet
+        results: list[str] = []
+        # Pattern matches DDG HTML result structure
+        block_re = _re.compile(
+            r'class="result__title"[^>]*>.*?<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?'
+            r'class="result__snippet"[^>]*>(.*?)</(?:a|span)>',
+            _re.S,
+        )
+        for m in block_re.finditer(body):
+            url_raw, title_raw, snippet_raw = m.group(1), m.group(2), m.group(3)
+            title = html.unescape(_re.sub(r"<[^>]+>", "", title_raw)).strip()
+            snippet = html.unescape(_re.sub(r"<[^>]+>", "", snippet_raw)).strip()
+            # DDG wraps URLs — extract uddg param
+            uddg = _re.search(r"uddg=([^&]+)", url_raw)
+            display_url = urllib.parse.unquote(uddg.group(1)) if uddg else url_raw
+            if title and snippet:
+                results.append(f"**{title}**\n{display_url}\n{snippet}")
+            if len(results) >= num_results:
+                break
+
+        if results:
+            return f"Search results for '{query}':\n\n" + "\n\n".join(results)
+        return ""
+    except Exception:
+        return ""
+
+
+def _search_ddg_api(query: str, num_results: int) -> str:
+    """Fallback: DuckDuckGo Instant Answer API."""
+    try:
+        import urllib.request
+        import urllib.parse
+        url = (
+            "https://api.duckduckgo.com/?q="
+            + urllib.parse.quote(query)
+            + "&format=json&no_html=1&skip_disambig=1"
+        )
         with urllib.request.urlopen(url, timeout=8) as resp:
             data = json.loads(resp.read().decode())
-        lines = []
+        lines: list[str] = []
         if data.get("AbstractText"):
-            lines.append(data["AbstractText"])
-        for r in data.get("RelatedTopics", [])[:5]:
+            src = data.get("AbstractSource", "")
+            lines.append(f"{data['AbstractText']}\nSource: {src}")
+        for r in data.get("RelatedTopics", [])[:num_results]:
             if isinstance(r, dict) and r.get("Text"):
-                lines.append(r["Text"])
-        return "\n".join(lines) if lines else "No results found."
+                link = r.get("FirstURL", "")
+                lines.append(f"{r['Text']}\n{link}")
+        return (
+            f"Search results for '{query}':\n\n" + "\n\n".join(lines)
+            if lines
+            else "No results found."
+        )
     except Exception as exc:
         return f"Search failed: {exc}"

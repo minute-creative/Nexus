@@ -221,10 +221,11 @@ class ModelManager:
     def model_name(self) -> str:
         return os.path.basename(self._model_path) if self._model_path else ""
 
-    def stream(self, messages: List[Dict], gen_settings: Dict):
+    def stream(self, messages: List[Dict], gen_settings: Dict,
+               json_mode: bool = False):
         if self._model is None:
             raise RuntimeError("No model loaded")
-        for chunk in self._model.create_chat_completion(
+        kwargs: Dict = dict(
             messages=messages,
             max_tokens=gen_settings.get("max_tokens", 2048),
             temperature=gen_settings.get("temperature", 0.7),
@@ -233,22 +234,33 @@ class ModelManager:
             min_p=gen_settings.get("min_p", 0.05),
             repeat_penalty=gen_settings.get("repeat_penalty", 1.1),
             stream=True,
-        ):
+        )
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        for chunk in self._model.create_chat_completion(**kwargs):
             delta = chunk["choices"][0]["delta"]
             if "content" in delta and delta["content"]:
                 yield delta["content"]
 
-    def complete(self, messages: List[Dict], gen_settings: Dict) -> str:
+    def complete(self, messages: List[Dict], gen_settings: Dict,
+                 json_mode: bool = False) -> str:
         if self._model is None:
             raise RuntimeError("No model loaded")
-        result = self._model.create_chat_completion(
+        kwargs: Dict = dict(
             messages=messages,
             max_tokens=gen_settings.get("max_tokens", 2048),
             temperature=gen_settings.get("temperature", 0.7),
             top_p=gen_settings.get("top_p", 0.9),
             stream=False,
         )
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        result = self._model.create_chat_completion(**kwargs)
         return result["choices"][0]["message"]["content"]
+
+    def complete_json(self, messages: List[Dict], gen_settings: Dict) -> str:
+        """Convenience wrapper that forces JSON output mode."""
+        return self.complete(messages, gen_settings, json_mode=True)
 
     def save_state(self) -> Optional[bytes]:
         if self._model is None:
