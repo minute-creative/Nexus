@@ -167,6 +167,12 @@ jobs:
       - name: List artifacts
         run: ls -la dist/
 
+      - name: Generate SHA-256 manifest
+        run: |
+          cd dist
+          sha256sum *.exe > sha256sums.txt
+          cat sha256sums.txt
+
       - name: Get short SHA
         id: sha
         run: echo "short=${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
@@ -213,4 +219,5 @@ jobs:
             dist/Nexus-CPU.exe
             dist/Nexus-Vulkan.exe
             dist/Nexus-CUDA.exe
+            dist/sha256sums.txt
           make_latest: true

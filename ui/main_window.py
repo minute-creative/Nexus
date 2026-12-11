@@ -1056,6 +1056,7 @@ class MainWindow(QMainWindow):
         self._update_downloader = UpdateDownloader(
             self._update_info.download_url,
             self._update_info.exe_size,
+            getattr(self._update_info, "expected_sha", ""),
         )
         self._update_downloader.progress.connect(self._on_update_progress)
         self._update_downloader.finished.connect(self._on_update_downloaded)
