@@ -291,3 +291,21 @@ If I had to pick three things that separate Nexus from "another local AI app" in
 | $50K MRR | VS Code extension hits 5K installs; teams plan at $149/mo |
 | $100K MRR | Self-hosted server ships; enterprise pipeline active |
 | $500K MRR | LoRA fine-tuning drives zero churn; 3-person sales team |
+
+---
+
+## Competitive Learnings
+
+Patterns worth borrowing from other local-AI tools. Backlog, not committed scope.
+
+### From Hermes Desktop (Nous Research — GUI client for the Hermes Agent)
+
+Hermes Desktop is a *client* that routes to a backend you supply (LM Studio, Ollama, llama.cpp, vLLM, or cloud providers). Nexus is the opposite: a self-contained appliance that bundles the engine + hardware auto-tuner + UI. That framing is our moat; these are the ideas worth taking from Hermes without losing it.
+
+1. **Slash-command palette in the chat input** — Hermes ships 22 inline `/commands`. Highest-leverage, lowest-effort borrow: inline commands for model-switch, new-branch, summarize, run-tool. Advances our backlogged keyboard-first mode. We have a prompt library; this is faster and more discoverable.
+2. **One identity across CLI + app** — Hermes shares config, keys, sessions, and memory between CLI and desktop. Our `nexus_cli.py` is a separate world. Build a shared state layer so a conversation is resumable across both surfaces.
+3. **Make voice first-class** — Hermes headlines local-transcription voice input. We already have `transcriber.py` (whisper); promote it to a visible mic button in the input bar. Cheap because the backend exists.
+4. **Agent maturity + tool-capable default model** — Hermes leans on models tuned for tool-calling, so its agent "just works." Our agent-loop plumbing is verified but needs a capable model (the 0.5B test model couldn't emit tool calls). Recommend/bundle a tool-calling model (Hermes 2 Pro, Qwen2.5-Instruct) for agent mode, and add visible tool-call UI (show the call, approve/deny).
+5. **Connectability as positioning** — Hermes can point at any OpenAI-compatible local server. Nexus *is* one (`localhost:1234/v1`). Don't just have the API — harden and market it so Hermes, Continue.dev, Open WebUI etc. treat Nexus as their engine. Turns a competitor into a client. ("Be the engine other tools connect to.")
+
+**Tension to NOT copy blindly — cloud provider routing.** Hermes connects to OpenAI/Anthropic/Gemini. That contradicts Nexus's privacy-first, local-only identity. If ever adopted, make it an explicit opt-in "bring your own key" toggle, walled off the same way as LAN access (safe default, conscious opt-in). The differentiator is zero-config local; cloud routing dilutes it.
