@@ -33,14 +33,15 @@ jobs:
 
       - name: Install test dependencies
         run: |
-          pip install pytest pytest-qt PySide6 pydantic psutil httpx \
+          pip install pytest pytest-qt pytest-timeout PySide6 pydantic psutil httpx \
                       sentence-transformers pypdf python-docx \
                       pillow gitpython requests
 
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest tests/ -v --tb=short -x
+        timeout-minutes: 10
+        run: pytest tests/ -v --tb=short -x --timeout=30
 
   # ── Windows build: ONLY on version tags ──────────────────────
   build-windows:

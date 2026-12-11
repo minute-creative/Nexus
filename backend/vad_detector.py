@@ -20,8 +20,19 @@ class VadDetector:
         self._silero_ready = False
         import threading
         self._load_lock = threading.Event()
-        t = threading.Thread(target=self._load_silero, daemon=True)
-        t.start()
+        # Only attempt silero load if torch is importable — avoids hanging
+        # threads in CI environments where torch is not installed.
+        try:
+            import importlib
+            importlib.util.find_spec("torch")
+            _has_torch = True
+        except Exception:
+            _has_torch = False
+        if _has_torch:
+            t = threading.Thread(target=self._load_silero, daemon=True)
+            t.start()
+        else:
+            self._load_lock.set()  # unblock any waiter immediately
 
     def _load_silero(self):
         try:
