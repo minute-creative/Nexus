@@ -47,6 +47,7 @@ from backend.automation import AutomationManager
 from backend.habit_tracker import HabitTracker
 from backend.tts_engine import TTSEngine
 from ui.compare_window import CompareWindow
+from ui.codegen_panel import CodeGenPanel
 from backend.scheduler import TaskScheduler
 from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSION
 from ui.batch_panel import BatchPanel
@@ -287,6 +288,8 @@ class MainWindow(QMainWindow):
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Batch Processor…", "Ctrl+Shift+P", self._open_batch_tab)
         self._add_action(tools_menu, "Scheduled Tasks…", "Ctrl+Shift+T", self._open_scheduler_tab)
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "Self-Dev Code Generator…", "Ctrl+Shift+G", self._open_codegen_panel)
 
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
@@ -318,6 +321,11 @@ class MainWindow(QMainWindow):
         self._project_panel.closed.connect(lambda: self._project_panel.setVisible(False))
         self._project_panel.project_updated.connect(lambda _: self._refresh_projects())
         layout.addWidget(self._project_panel)
+
+        # Code generator panel (hidden by default)
+        self._codegen_panel = CodeGenPanel(self._mm)
+        self._codegen_panel.setVisible(False)
+        layout.addWidget(self._codegen_panel)
 
         # Status bar
         self.status = QStatusBar()
@@ -829,6 +837,10 @@ class MainWindow(QMainWindow):
         if proj:
             self._project_panel.load_project(proj)
             self._project_panel.setVisible(True)
+
+    def _open_codegen_panel(self):
+        visible = self._codegen_panel.isVisible()
+        self._codegen_panel.setVisible(not visible)
 
     # ── Prompt library ────────────────────────────────────────────────────────
 

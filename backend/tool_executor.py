@@ -306,3 +306,65 @@ def _search_ddg_api(query: str, num_results: int) -> str:
         )
     except Exception as exc:
         return f"Search failed: {exc}"
+
+
+# ── Code generation (self-dev) ───────────────────────────────────────────────
+
+@_tool(
+    "generate_nexus_module",
+    "Generate a new Python module for Nexus following project conventions. "
+    "Uses RAG over the existing codebase to produce idiomatic code.",
+    {
+        "type": "object",
+        "properties": {
+            "description": {
+                "type": "string",
+                "description": "What the module should do",
+            },
+            "category": {
+                "type": "string",
+                "enum": ["backend", "ui", "tool", "plugin"],
+                "description": "Module category (determines target directory)",
+            },
+            "filename": {
+                "type": "string",
+                "description": "Output filename, e.g. 'thermal_monitor.py'",
+            },
+        },
+        "required": ["description", "category", "filename"],
+    },
+)
+def generate_nexus_module(description: str, category: str, filename: str) -> str:
+    from backend.code_generator import (
+        index_nexus_source,
+        build_generation_prompt,
+        validate_generated_code,
+        save_generated_module,
+        _strip_markdown_fences,
+    )
+    # Lazy import — the model_manager singleton is set by main_window
+    try:
+        from backend import _shared_model_manager as mm
+    except ImportError:
+        return "Error: model manager not available. Load a model first."
+    if mm is None or not mm.is_loaded():
+        return "Error: no model loaded. Load a GGUF model first."
+
+    modules = index_nexus_source()
+    messages = build_generation_prompt(description, category, modules)
+    gen_settings = {"temperature": 0.3, "top_p": 0.9, "min_p": 0.05, "max_tokens": 4096}
+
+    parts: list[str] = []
+    for chunk in mm.stream(messages, gen_settings):
+        parts.append(chunk)
+
+    code = _strip_markdown_fences("".join(parts))
+    result = validate_generated_code(code)
+    if not result["valid"]:
+        return "Generation failed — syntax errors:\n" + "\n".join(result["issues"])
+
+    path = save_generated_module(code, filename, category)
+    warnings = ""
+    if result["issues"]:
+        warnings = "\nWarnings: " + "; ".join(result["issues"][:5])
+    return f"Module saved to {path} ({len(code.splitlines())} lines){warnings}"
