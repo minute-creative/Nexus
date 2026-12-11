@@ -60,11 +60,19 @@ def list_models(authorization: Optional[str] = Header(None)):
     }
 
 
+_MAX_MESSAGE_BYTES = 100_000  # 100 KB per message
+
 @app.post("/v1/chat/completions")
 async def chat_completions(req: ChatRequest, authorization: Optional[str] = Header(None)):
     _check_auth(authorization)
     if _model_manager is None or not _model_manager.is_loaded():
         raise HTTPException(status_code=503, detail="No model loaded")
+    for m in req.messages:
+        if len(m.content.encode()) > _MAX_MESSAGE_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Message too large (max {_MAX_MESSAGE_BYTES // 1000} KB)"
+            )
 
     messages = [{"role": m.role, "content": m.content} for m in req.messages]
     settings = _settings_manager.all() if _settings_manager else {}

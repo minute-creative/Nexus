@@ -1,7 +1,10 @@
 import json
 import os
+import secrets
 import uuid
 from pathlib import Path
+
+SETTINGS_VERSION = 2  # increment when DEFAULT_SETTINGS shape changes incompatibly
 
 DEFAULT_SETTINGS = {
     "appearance": {
@@ -104,6 +107,8 @@ class SettingsManager:
         (self.base_dir / "kvcache").mkdir(exist_ok=True)
         self.settings_path = self.base_dir / "settings.json"
         self._settings = self._load()
+        self._migrate()
+        self._ensure_api_token()
 
     def _load(self):
         if self.settings_path.exists():
@@ -114,6 +119,27 @@ class SettingsManager:
             except Exception:
                 pass
         return dict(DEFAULT_SETTINGS)
+
+    def _migrate(self):
+        """Apply forward migrations when SETTINGS_VERSION increases."""
+        stored_version = self._settings.get("_version", 1)
+        if stored_version == SETTINGS_VERSION:
+            return
+        # v1 → v2: ensure api_server sub-dict exists (added in v2)
+        if stored_version < 2:
+            if "api_server" not in self._settings:
+                self._settings["api_server"] = dict(DEFAULT_SETTINGS["api_server"])
+        self._settings["_version"] = SETTINGS_VERSION
+        self.save()
+
+    def _ensure_api_token(self):
+        """Generate a random API token on first run so the local server is auth-gated by default."""
+        if not self._settings.get("api_server", {}).get("api_key", ""):
+            token = secrets.token_urlsafe(32)
+            if "api_server" not in self._settings:
+                self._settings["api_server"] = {}
+            self._settings["api_server"]["api_key"] = token
+            self.save()
 
     def _merge(self, defaults, overrides):
         result = dict(defaults)

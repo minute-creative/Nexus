@@ -1718,7 +1718,7 @@ class TestPluginManager:
         plugin_dir = tmp_path / "hello"
         plugin_dir.mkdir()
         (plugin_dir / "plugin.json").write_text(json.dumps({
-            "name": "hello", "version": "1.0.0", "hooks": ["tool"]
+            "name": "hello", "version": "1.0.0", "entry": "main.py", "hooks": ["tool"]
         }))
         (plugin_dir / "main.py").write_text(
             "def register(r): r.register_tool("
@@ -1746,7 +1746,7 @@ class TestPluginManager:
         from backend.plugin_manager import PluginManager
         plugin_dir = tmp_path / "mytool"
         plugin_dir.mkdir()
-        (plugin_dir / "plugin.json").write_text(json.dumps({"name": "mytool", "version": "1.0.0"}))
+        (plugin_dir / "plugin.json").write_text(json.dumps({"name": "mytool", "version": "1.0.0", "entry": "main.py"}))
         (plugin_dir / "main.py").write_text(
             "def register(r): r.register_tool("
             "{'function': {'name': 'mytool', 'description': 'x', "

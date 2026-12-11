@@ -71,14 +71,31 @@ class PluginManager:
                 names.append(entry.name)
         return names
 
+    _REQUIRED_MANIFEST_FIELDS = ("name", "version", "entry")
+
     def _read_manifest(self, name: str) -> dict | None:
         path = self._dir / name / "plugin.json"
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            manifest = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             return None
+        missing = [f for f in self._REQUIRED_MANIFEST_FIELDS if not manifest.get(f)]
+        if missing:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Plugin '%s' rejected: manifest missing required fields: %s",
+                name, missing,
+            )
+            return None
+        # Normalise capabilities list (default empty)
+        if "capabilities" not in manifest:
+            manifest["capabilities"] = []
+        return manifest
 
     def _wants_network(self, name: str) -> bool:
+        manifest = self._read_manifest(name)
+        if manifest and "capabilities" in manifest:
+            return "network" in manifest["capabilities"]
         req = self._dir / name / "requirements.txt"
         if not req.exists():
             return False

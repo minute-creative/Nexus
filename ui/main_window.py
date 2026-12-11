@@ -465,41 +465,85 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        try:
-            if self._mm.is_loaded():
-                self._mm.unload()
-            self._mm.load(path,
-                          n_ctx=self._sm.get("model.n_ctx", 8192),
-                          n_threads=self._sm.get("model.n_threads", 4),
-                          n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
-                          n_batch=self._sm.get("model.n_batch", 512),
-                          n_threads_batch=self._sm.get("model.n_threads_batch", 0),
-                          use_mmap=True, use_mlock=False,
-                          flash_attn=self._sm.get("model.flash_attn", False),
-                          type_k=self._sm.get("model.type_k", 1),
-                          type_v=self._sm.get("model.type_v", 1))
+        self._start_model_load_worker(path)
+
+    def _start_model_load_worker(self, path: str):
+        """Launch LoadWorker; show progress dialog; timeout after 60 s."""
+        from backend.model_manager import LoadWorker
+        from PySide6.QtWidgets import QProgressDialog
+        import time as _time
+
+        prog = QProgressDialog(
+            f"Loading {Path(path).name}…", "Cancel", 0, 0, self
+        )
+        prog.setWindowTitle("Loading Model")
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+        prog.show()
+
+        worker = self._mm.load_async(
+            path,
+            n_ctx=self._sm.get("model.n_ctx", 8192),
+            n_threads=self._sm.get("model.n_threads", 4),
+            n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
+            n_batch=self._sm.get("model.n_batch", 512),
+            n_threads_batch=self._sm.get("model.n_threads_batch", 0),
+            use_mmap=True, use_mlock=False,
+            flash_attn=self._sm.get("model.flash_attn", False),
+            type_k=self._sm.get("model.type_k", 1),
+            type_v=self._sm.get("model.type_v", 1),
+        )
+        self._load_worker = worker  # keep reference alive
+
+        def on_finished():
+            prog.close()
             self._sm.set("model.path", path)
-            # Stamp last-used time for auto-delete tracking
-            import time as _time
             used_map = self._sm.get("model.last_used", {})
             used_map[path] = int(_time.time())
             self._sm.set("model.last_used", used_map)
             self._update_status()
-        except MemoryError as e:
-            msg = QMessageBox(self)
-            msg.setWindowTitle("Not Enough Memory")
-            msg.setIcon(QMessageBox.Warning)
-            msg.setText(str(e))
-            msg.setInformativeText(
-                "Nexus prevented a crash by detecting low memory before loading.\n\n"
-                "Options:\n"
-                "• Reduce context window in Settings → Model\n"
-                "• Try a smaller model (Q4 or fewer parameters)\n"
-                "• Close other applications to free RAM"
-            )
-            msg.exec()
-        except Exception as e:
-            QMessageBox.warning(self, "Load Failed", str(e))
+
+        def on_error(msg: str):
+            prog.close()
+            if "OOM risk" in msg or "MemoryError" in msg:
+                dlg = QMessageBox(self)
+                dlg.setWindowTitle("Not Enough Memory")
+                dlg.setIcon(QMessageBox.Warning)
+                dlg.setText(msg)
+                dlg.setInformativeText(
+                    "Nexus prevented a crash by detecting low memory before loading.\n\n"
+                    "Options:\n"
+                    "• Reduce context window in Settings → Model\n"
+                    "• Try a smaller model (Q4 or fewer parameters)\n"
+                    "• Close other applications to free RAM"
+                )
+                dlg.exec()
+            else:
+                QMessageBox.warning(self, "Load Failed", msg)
+
+        def on_cancel():
+            worker.terminate()
+            worker.wait(3000)
+            prog.close()
+
+        worker.finished.connect(on_finished)
+        worker.error.connect(on_error)
+        prog.canceled.connect(on_cancel)
+        worker.start()
+
+        # 60-second stall timeout
+        def _check_timeout():
+            if worker.isRunning():
+                worker.terminate()
+                worker.wait(3000)
+                prog.close()
+                QMessageBox.warning(
+                    self, "Load Timeout",
+                    f"{Path(path).name} took more than 60 seconds to load.\n\n"
+                    "The model may be corrupt or the system is under severe memory pressure."
+                )
+        QTimer.singleShot(60_000, _check_timeout)
 
     def _refresh_model_combo(self):
         self._model_combo.blockSignals(True)

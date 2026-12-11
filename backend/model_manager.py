@@ -78,6 +78,40 @@ def strip_think_tags(text: str):
     return thinking, answer
 
 
+class LoadWorker(QThread):
+    """Load a model in a background thread with a configurable timeout.
+
+    If llama.cpp hangs on a corrupt GGUF, the calling code can call
+    wait(timeout_ms) and treat a False return as a stall.
+    """
+    finished = Signal()
+    error = Signal(str)
+
+    def __init__(self, model_manager, path: str, kwargs: dict):
+        super().__init__()
+        self._mm = model_manager
+        self._path = path
+        self._kwargs = kwargs
+
+    def run(self):
+        try:
+            from llama_cpp import Llama
+            from backend.memory_guard import model_size_mb, check_before_load
+            size_mb = model_size_mb(self._path)
+            if size_mb > 0:
+                check = check_before_load(size_mb,
+                                          self._kwargs.get("n_ctx", 4096),
+                                          self._kwargs.get("n_gpu_layers", 0))
+                if not check["safe"]:
+                    raise MemoryError(f"OOM risk: {check['reason']}. {check['suggestion']}")
+            self._mm._model = Llama(**self._kwargs)
+            self._mm._model_path = self._path
+            self._mm._n_ctx = self._kwargs.get("n_ctx", 4096)
+            self.finished.emit()
+        except Exception as e:
+            self.error.emit(str(e))
+
+
 class InferenceWorker(QThread):
     token_received = Signal(str)
     think_token_received = Signal(str)
@@ -169,6 +203,31 @@ class ModelManager:
     def current_path(self) -> str:
         return self._model_path
 
+    def _build_load_kwargs(self, path: str, n_ctx: int, n_threads: int,
+                           n_gpu_layers: int, n_batch: int, n_threads_batch: int,
+                           use_mmap: bool, use_mlock: bool, flash_attn: bool,
+                           type_k: int, type_v: int, main_gpu: int, tensor_split,
+                           lora_path: str, lora_scale: float) -> dict:
+        if n_threads_batch <= 0:
+            n_threads_batch = n_threads
+        kwargs = dict(
+            model_path=path, n_ctx=n_ctx, n_batch=n_batch,
+            n_threads=n_threads, n_threads_batch=n_threads_batch,
+            n_gpu_layers=n_gpu_layers, use_mmap=use_mmap, use_mlock=use_mlock,
+            flash_attn=flash_attn, verbose=False,
+        )
+        if n_gpu_layers > 0:
+            kwargs["type_k"] = type_k
+            kwargs["type_v"] = type_v
+            if main_gpu > 0:
+                kwargs["main_gpu"] = main_gpu
+            if tensor_split:
+                kwargs["tensor_split"] = tensor_split
+        if lora_path and Path(lora_path).exists():
+            kwargs["lora_path"] = lora_path
+            kwargs["lora_scale"] = lora_scale
+        return kwargs
+
     def load(self, path: str, n_ctx: int = 4096, n_threads: int = 4,
              n_gpu_layers: int = 0, n_batch: int = 512,
              n_threads_batch: int = 0,
@@ -177,7 +236,7 @@ class ModelManager:
              type_k: int = 1, type_v: int = 1,
              main_gpu: int = 0, tensor_split=None,
              lora_path: str = "", lora_scale: float = 1.0):
-        """Load a GGUF model.
+        """Synchronous model load (blocks caller thread).
 
         type_k / type_v control KV cache quantization:
           1  = F16  (default, full precision)
@@ -192,45 +251,34 @@ class ModelManager:
         if size_mb > 0:
             check = check_before_load(size_mb, n_ctx, n_gpu_layers)
             if not check["safe"]:
-                raise MemoryError(
-                    f"OOM risk: {check['reason']}. {check['suggestion']}"
-                )
-        if n_threads_batch <= 0:
-            n_threads_batch = n_threads
-
-        kwargs = dict(
-            model_path=path,
-            n_ctx=n_ctx,
-            n_batch=n_batch,
-            n_threads=n_threads,
-            n_threads_batch=n_threads_batch,
-            n_gpu_layers=n_gpu_layers,
-            use_mmap=use_mmap,
-            use_mlock=use_mlock,
-            flash_attn=flash_attn,
-            verbose=False,
+                raise MemoryError(f"OOM risk: {check['reason']}. {check['suggestion']}")
+        kwargs = self._build_load_kwargs(
+            path, n_ctx, n_threads, n_gpu_layers, n_batch, n_threads_batch,
+            use_mmap, use_mlock, flash_attn, type_k, type_v, main_gpu, tensor_split,
+            lora_path, lora_scale,
         )
-        # KV cache quantization — only meaningful when offloading to GPU
-        if n_gpu_layers > 0:
-            kwargs["type_k"] = type_k
-            kwargs["type_v"] = type_v
-            if main_gpu > 0:
-                kwargs["main_gpu"] = main_gpu
-            if tensor_split:
-                kwargs["tensor_split"] = tensor_split
-        if lora_path and Path(lora_path).exists():
-            kwargs["lora_path"] = lora_path
-            kwargs["lora_scale"] = lora_scale
         try:
             self._model = Llama(**kwargs)
         except ValueError as e:
             if "lora" in str(e).lower():
-                raise ValueError(
-                    f"LoRA adapter incompatible with this model: {e}"
-                ) from e
+                raise ValueError(f"LoRA adapter incompatible with this model: {e}") from e
             raise
         self._model_path = path
         self._n_ctx = n_ctx
+
+    def load_async(self, path: str, n_ctx: int = 4096, n_threads: int = 4,
+                   n_gpu_layers: int = 0, n_batch: int = 512, n_threads_batch: int = 0,
+                   use_mmap: bool = True, use_mlock: bool = False, flash_attn: bool = False,
+                   type_k: int = 1, type_v: int = 1, main_gpu: int = 0, tensor_split=None,
+                   lora_path: str = "", lora_scale: float = 1.0) -> "LoadWorker":
+        """Return a LoadWorker (not yet started). Connect its signals then call .start()."""
+        self.unload()
+        kwargs = self._build_load_kwargs(
+            path, n_ctx, n_threads, n_gpu_layers, n_batch, n_threads_batch,
+            use_mmap, use_mlock, flash_attn, type_k, type_v, main_gpu, tensor_split,
+            lora_path, lora_scale,
+        )
+        return LoadWorker(self, path, kwargs)
 
     def load_draft(self, draft_path: str, n_draft: int = 5) -> bool:
         """Load a small draft model for speculative decoding.
