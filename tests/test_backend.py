@@ -2220,3 +2220,96 @@ class TestStripMarkdown:
         from backend.tts_engine import _strip_markdown
         text = "Hello world, how are you?"
         assert _strip_markdown(text) == text
+
+
+# ── TaskScheduler ─────────────────────────────────────────────────────────────
+
+class TestTaskScheduler:
+    def test_task_is_due_startup(self, tmp_path):
+        from backend.scheduler import ScheduledTask
+        t = ScheduledTask("test", "prompt", "startup", task_id="x1")
+        assert t.is_due()
+
+    def test_task_not_due_after_run_today(self, tmp_path):
+        from backend.scheduler import ScheduledTask
+        from datetime import date
+        t = ScheduledTask("test", "prompt", "startup", task_id="x2",
+                          last_run=date.today().isoformat())
+        assert not t.is_due()
+
+    def test_task_serialise_roundtrip(self, tmp_path):
+        from backend.scheduler import ScheduledTask
+        t = ScheduledTask("My task", "Do something", "daily", "09:00", True, "abc")
+        t2 = ScheduledTask.from_dict(t.to_dict())
+        assert t2.name == "My task"
+        assert t2.schedule_type == "daily"
+        assert t2.schedule_value == "09:00"
+
+    def test_disabled_task_never_due(self):
+        from backend.scheduler import ScheduledTask
+        t = ScheduledTask("disabled", "prompt", "startup", enabled=False, task_id="x3")
+        assert not t.is_due()
+
+    def test_hourly_due_when_no_last_run(self):
+        from backend.scheduler import ScheduledTask
+        t = ScheduledTask("h", "p", "hourly", task_id="x4")
+        assert t.is_due()
+
+
+# ── VaultExporter ─────────────────────────────────────────────────────────────
+
+class TestVaultExporter:
+    def test_export_import_roundtrip(self, tmp_path):
+        from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSION
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        (vault / "facts.md").write_text("# Facts\n- I like Python\n", encoding="utf-8")
+        bundle = tmp_path / ("bundle" + BUNDLE_EXTENSION)
+        count = export_bundle(vault, tmp_path / "prompts.json", bundle)
+        assert count >= 1
+        vault2 = tmp_path / "vault2"
+        vault2.mkdir()
+        result = import_bundle(bundle, vault2, tmp_path / "prompts2.json", merge=False)
+        assert result["memory_files"] >= 1
+        assert (vault2 / "facts.md").exists()
+
+    def test_import_merges_new_facts(self, tmp_path):
+        from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSION
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        (vault / "facts.md").write_text("# Facts\n- Existing fact\n", encoding="utf-8")
+        bundle = tmp_path / ("b" + BUNDLE_EXTENSION)
+        export_bundle(vault, tmp_path / "p.json", bundle)
+        vault2 = tmp_path / "vault2"
+        vault2.mkdir()
+        (vault2 / "facts.md").write_text("# Facts\n- Different fact\n", encoding="utf-8")
+        import_bundle(bundle, vault2, tmp_path / "p2.json", merge=True)
+        content = (vault2 / "facts.md").read_text()
+        assert "Existing fact" in content
+        assert "Different fact" in content
+
+    def test_invalid_bundle_raises(self, tmp_path):
+        import zipfile
+        from backend.vault_exporter import import_bundle, BUNDLE_EXTENSION
+        bad = tmp_path / ("bad" + BUNDLE_EXTENSION)
+        with zipfile.ZipFile(bad, "w") as zf:
+            zf.writestr("other.txt", "data")
+        import pytest
+        with pytest.raises(ValueError, match="manifest"):
+            import_bundle(bad, tmp_path / "v", tmp_path / "p.json")
+
+
+# ── BatchRunner ───────────────────────────────────────────────────────────────
+
+class TestBatchRunner:
+    def test_supported_extensions(self):
+        from backend.batch_runner import SUPPORTED_EXTENSIONS
+        assert ".py" in SUPPORTED_EXTENSIONS
+        assert ".md" in SUPPORTED_EXTENSIONS
+        assert ".txt" in SUPPORTED_EXTENSIONS
+        assert ".json" in SUPPORTED_EXTENSIONS
+
+    def test_placeholder_help_mentions_content(self):
+        from backend.batch_runner import _PLACEHOLDER_HELP
+        assert "{content}" in _PLACEHOLDER_HELP
+        assert "{filename}" in _PLACEHOLDER_HELP

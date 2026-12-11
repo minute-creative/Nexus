@@ -47,6 +47,10 @@ from backend.automation import AutomationManager
 from backend.habit_tracker import HabitTracker
 from backend.tts_engine import TTSEngine
 from ui.compare_window import CompareWindow
+from backend.scheduler import TaskScheduler
+from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSION
+from ui.batch_panel import BatchPanel
+from ui.scheduler_panel import SchedulerPanel
 
 
 class MainWindow(QMainWindow):
@@ -156,6 +160,11 @@ class MainWindow(QMainWindow):
         self.chat.set_tts_engine(self._tts)
         QTimer.singleShot(1500, self._show_opening_prompt)
 
+        # Scheduler
+        self._task_scheduler = TaskScheduler(parent=self)
+        self._task_scheduler.task_fired.connect(self._on_scheduled_task)
+        self._task_scheduler.start()
+
     # ── First-run wizard ──────────────────────────────────────────────────────
 
     def _show_first_run(self):
@@ -244,6 +253,9 @@ class MainWindow(QMainWindow):
                          lambda: self.chat._export_conversation())
         file_menu.addSeparator()
         self._add_action(file_menu, "Settings", "Ctrl+,", self._open_settings)
+        file_menu.addSeparator()
+        self._add_action(file_menu, "Export Vault Bundle…", "", self._export_vault_bundle)
+        self._add_action(file_menu, "Import Vault Bundle…", "", self._import_vault_bundle)
 
         edit_menu = mb.addMenu("Edit")
         self._add_action(edit_menu, "Search Conversations", "Ctrl+K",
@@ -272,6 +284,9 @@ class MainWindow(QMainWindow):
         self._sidebar_mode_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self._sidebar_mode_action.triggered.connect(self._toggle_sidebar_mode)
         tools_menu.addAction(self._sidebar_mode_action)
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "Batch Processor…", "Ctrl+Shift+P", self._open_batch_tab)
+        self._add_action(tools_menu, "Scheduled Tasks…", "Ctrl+Shift+T", self._open_scheduler_tab)
 
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
@@ -1261,6 +1276,66 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "Screen Capture",
                 "No text found in the selected region.")
+
+
+    # ── High-power features ───────────────────────────────────────────────────
+
+    def _on_scheduled_task(self, task_id: str, prompt: str):
+        self._new_chat()
+        self.chat.send_message(prompt)
+
+    def _open_batch_tab(self):
+        from PySide6.QtCore import Qt as _Qt
+        panel = BatchPanel(self._mm, parent=self)
+        panel.setWindowTitle("Batch Processor — Nexus")
+        panel.setMinimumSize(700, 600)
+        panel.setAttribute(_Qt.WA_DeleteOnClose)
+        panel.show()
+        self._batch_panel = panel
+
+    def _open_scheduler_tab(self):
+        from PySide6.QtCore import Qt as _Qt
+        panel = SchedulerPanel(self._task_scheduler, parent=self)
+        panel.run_now_requested.connect(lambda p: (self._new_chat(), self.chat.send_message(p)))
+        panel.setWindowTitle("Scheduled Tasks — Nexus")
+        panel.setMinimumSize(600, 500)
+        panel.setAttribute(_Qt.WA_DeleteOnClose)
+        panel.show()
+        self._scheduler_panel = panel
+
+    def _export_vault_bundle(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Vault Bundle",
+            "nexus-bundle" + BUNDLE_EXTENSION,
+            f"Nexus Bundle (*{BUNDLE_EXTENSION})",
+        )
+        if not path:
+            return
+        vault_path = Path.home() / ".nexus" / "memory"
+        prompts_path = Path.home() / ".nexus" / "prompts.json"
+        try:
+            count = export_bundle(vault_path, prompts_path, Path(path))
+            QMessageBox.information(self, "Export Complete", f"Exported {count} files to bundle.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", str(exc))
+
+    def _import_vault_bundle(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Vault Bundle", "",
+            f"Nexus Bundle (*{BUNDLE_EXTENSION});;All files (*)",
+        )
+        if not path:
+            return
+        vault_path = Path.home() / ".nexus" / "memory"
+        prompts_path = Path.home() / ".nexus" / "prompts.json"
+        try:
+            result = import_bundle(Path(path), vault_path, prompts_path, merge=True)
+            msg = f"Imported {result['memory_files']} memory files."
+            if result["prompts"]:
+                msg += " Prompts merged."
+            QMessageBox.information(self, "Import Complete", msg)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Failed", str(exc))
 
     def closeEvent(self, event):
         if self._sm.get("minimize_to_tray", True):

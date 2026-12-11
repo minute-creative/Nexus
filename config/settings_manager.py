@@ -96,6 +96,41 @@ MCP_PRESETS = {
         "args": ["mcp", "serve"],
         "env": {},
     },
+    "Notion": {
+        "name": "Notion",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-notion"],
+        "env": {"NOTION_API_KEY": ""},
+    },
+    "Obsidian (local vault)": {
+        "name": "Obsidian (local vault)",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/obsidian-vault"],
+        "env": {},
+    },
+    "Brave Search": {
+        "name": "Brave Search",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+        "env": {"BRAVE_API_KEY": ""},
+    },
+    "Local Filesystem": {
+        "name": "Local Filesystem",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/Documents"],
+        "env": {},
+    },
+    "Slack": {
+        "name": "Slack",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-slack"],
+        "env": {"SLACK_BOT_TOKEN": "", "SLACK_TEAM_ID": ""},
+    },
 }
 
 
