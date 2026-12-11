@@ -273,6 +273,32 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     if result.n_gpu_layers > 0:
         result.flash_attn = True
 
+    # ── Context sizing for full GPU offload ───────────────────────────────
+    # The context block above bounds n_ctx by SYSTEM RAM. But when the model is
+    # fully offloaded, the KV cache lives in VRAM, not system RAM — so that bound
+    # is wrong and leaves context on the table (e.g. 2048 on an 8GB GPU). Re-size
+    # by VRAM headroom at the chosen KV precision. Only raises, never lowers.
+    if result.n_gpu_layers >= block_count and file_size_mb > 0:
+        kv_factor = {1: 1.0, 8: 0.5, 2: 0.25}.get(result.type_k, 1.0)
+        kv_f16_per_token_mb = (2 * block_count * embedding_dim * 2) / (1024 * 1024)
+        kv_per_token_mb = kv_f16_per_token_mb * kv_factor
+        # Reserve weights + driver overhead + a compute buffer (flash-attn, batch).
+        compute_reserve = max(256, int(gpu_vram * 0.08))
+        vram_for_kv = gpu_vram - overhead_mb - file_size_mb - compute_reserve
+        if vram_for_kv > 0 and kv_per_token_mb > 0:
+            max_ctx_by_vram = int(vram_for_kv / kv_per_token_mb)
+            vram_ctx = _snap_ctx(min(model_ctx_limit, max_ctx_by_vram))
+            if vram_ctx > max_ctx_by_vram and vram_ctx > 2048:
+                vram_ctx = _snap_ctx(max_ctx_by_vram >> 1)
+            if vram_ctx > result.n_ctx:
+                old = result.n_ctx
+                result.n_ctx = vram_ctx
+                result.explanation.append(
+                    f"Context raised {old} -> {result.n_ctx}: KV cache is in VRAM "
+                    f"when fully offloaded ({vram_for_kv} MB free for KV, "
+                    f"type_k={result.type_k})"
+                )
+
     return result
 
 
