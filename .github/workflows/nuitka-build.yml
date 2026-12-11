@@ -71,6 +71,8 @@ jobs:
           --assume-yes-for-downloads
           --enable-plugin=pyside6
           --windows-console-mode=disable
+          --lto=yes
+          --python-flag=no_docstrings
           --output-filename=${{ matrix.exe_name }}.exe
           --include-package=backend
           --include-package=ui
