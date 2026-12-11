@@ -466,7 +466,6 @@ class MessageBubble(QWidget):
             self._render_timer = QTimer(self)
             self._render_timer.setInterval(50)
             self._render_timer.timeout.connect(self._flush_render)
-            self._pending_render = False
         if not self._render_timer.isActive():
             self._render_timer.start()
 
@@ -1001,8 +1000,9 @@ class ChatWidget(QWidget):
             self.btn_mic.setChecked(False)
             return
 
-        import tempfile
-        self._record_path = tempfile.mktemp(suffix=".wav")
+        import tempfile, os as _os
+        _fd, self._record_path = tempfile.mkstemp(suffix=".wav")
+        _os.close(_fd)
         self._recorded_frames = []
         self._sample_rate = 16000
 
@@ -1089,7 +1089,23 @@ class ChatWidget(QWidget):
         if not messages or not self._mm.is_loaded():
             return
         if self._cm.should_compress(self._mm):
-            messages = self._cm.compress(messages, self._mm, self._sm.all())
+            # compress() calls model_manager.complete() — run off the UI thread
+            import threading as _t
+            _compressed: list = []
+            _done_ev = _t.Event()
+
+            def _do_compress():
+                try:
+                    _compressed.append(
+                        self._cm.compress(messages, self._mm, self._sm.all())
+                    )
+                except Exception:
+                    _compressed.append(messages)
+                _done_ev.set()
+
+            _t.Thread(target=_do_compress, daemon=True).start()
+            _done_ev.wait(timeout=30)
+            messages = _compressed[0] if _compressed else messages
             self.compress_bar.setVisible(True)
         mode = self.thinking_bar.current_mode()
         model_name = self._mm.model_name()
@@ -1148,7 +1164,23 @@ class ChatWidget(QWidget):
 
         # Build user message (possibly multimodal)
         if self._pending_image:
-            mime, b64 = self._image_to_b64(self._pending_image)
+            # Encode image on a worker thread to avoid freezing the UI for large files
+            import threading as _threading
+            _img_path = self._pending_image
+            _img_result: list = []
+            _done = _threading.Event()
+
+            def _encode():
+                try:
+                    _img_result.append(self._image_to_b64(_img_path))
+                except Exception:
+                    _img_result.append(("image/png", ""))
+                _done.set()
+
+            _t = _threading.Thread(target=_encode, daemon=True)
+            _t.start()
+            _done.wait(timeout=10)
+            mime, b64 = _img_result[0] if _img_result else ("image/png", "")
             user_content = [
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                 {"type": "text", "text": text or "What's in this image?"},
@@ -1172,7 +1204,23 @@ class ChatWidget(QWidget):
         self._clear_image()
 
         if self._cm.should_compress(self._mm):
-            messages = self._cm.compress(messages, self._mm, self._sm.all())
+            # compress() calls model_manager.complete() — run off the UI thread
+            import threading as _t2
+            _compressed2: list = []
+            _done_ev2 = _t2.Event()
+
+            def _do_compress2():
+                try:
+                    _compressed2.append(
+                        self._cm.compress(messages, self._mm, self._sm.all())
+                    )
+                except Exception:
+                    _compressed2.append(messages)
+                _done_ev2.set()
+
+            _t2.Thread(target=_do_compress2, daemon=True).start()
+            _done_ev2.wait(timeout=30)
+            messages = _compressed2[0] if _compressed2 else messages
             self.compress_bar.setVisible(True)
 
         # Inject personalised memory context via persona_engine
@@ -1298,6 +1346,9 @@ class ChatWidget(QWidget):
                 except Exception:
                     pass
 
+        prev = getattr(self, "_extract_worker", None)
+        if prev is not None and prev.isRunning():
+            return  # skip this cycle; previous extraction still in progress
         self._extract_worker = _ExtractWorker()
         self._extract_worker.start()
 

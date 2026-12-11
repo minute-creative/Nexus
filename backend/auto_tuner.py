@@ -39,6 +39,23 @@ def _read_gguf_info(path: str) -> dict:
     return meta
 
 
+def _get_free_vram_mb(total_vram_mb: int, gpu_index: int = 0) -> int:
+    """Query live free VRAM from nvidia-smi; fall back to 85% of total."""
+    try:
+        import subprocess
+        result = subprocess.run(
+            ["nvidia-smi", f"--id={gpu_index}",
+             "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0:
+            free = int(result.stdout.strip().splitlines()[0].strip())
+            return free
+    except Exception:
+        pass
+    return int(total_vram_mb * 0.85)
+
+
 def _estimate_layer_vram_mb(file_size_mb: int, block_count: int, embedding_dim: int) -> float:
     """Estimate VRAM per layer from actual model data, not filename guessing."""
     if block_count <= 0:
@@ -152,14 +169,18 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     result.gpu_name = gpu.name
     result.backend = hw.recommended_backend
 
-    gpu_vram = gpu.vram_mb
-    if gpu_vram <= 0:
+    gpu_vram_total = gpu.vram_mb
+    if gpu_vram_total <= 0:
         result.backend = "cpu"
         result.n_gpu_layers = 0
         result.explanation.append(f"GPU: {gpu.name} (VRAM unknown, using CPU)")
         return result
 
-    result.explanation.append(f"GPU: {gpu.name} ({gpu_vram} MB VRAM)")
+    # Use live free VRAM so other running apps reduce our budget correctly
+    gpu_vram = _get_free_vram_mb(gpu_vram_total, hw.recommended_gpu_index)
+    result.explanation.append(
+        f"GPU: {gpu.name} ({gpu_vram} MB free / {gpu_vram_total} MB total VRAM)"
+    )
 
     if file_size_mb <= 0:
         # No model loaded yet — estimate a reasonable default

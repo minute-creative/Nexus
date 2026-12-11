@@ -108,8 +108,13 @@ class PluginManager:
 
     # ── Load / Unload ─────────────────────────────────────────────────────────
 
-    def load(self, name: str) -> bool:
-        """Load a single plugin by name. Returns True on success."""
+    def load(self, name: str, confirm_callback=None) -> bool:
+        """Load a single plugin by name. Returns True on success.
+
+        confirm_callback(name, manifest) -> bool: called before exec_module to
+        let the UI ask the user whether to allow the plugin. Returning False
+        aborts the load. Pass None to auto-approve (non-interactive / tests).
+        """
         if name in self._loaded:
             return True
 
@@ -120,6 +125,10 @@ class PluginManager:
         entry_file = self._dir / name / manifest.get("entry", "main.py")
         if not entry_file.exists():
             return False
+
+        if confirm_callback is not None:
+            if not confirm_callback(name, manifest):
+                return False
 
         try:
             spec = importlib.util.spec_from_file_location(
@@ -137,10 +146,10 @@ class PluginManager:
         except Exception:
             return False
 
-    def load_all(self):
+    def load_all(self, confirm_callback=None):
         """Load all discovered plugins."""
         for name in self.discover():
-            self.load(name)
+            self.load(name, confirm_callback=confirm_callback)
 
     def unload(self, name: str):
         """Unload a plugin (removes from registry; may require restart for full cleanup)."""

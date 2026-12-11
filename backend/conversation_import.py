@@ -63,12 +63,21 @@ def import_chatgpt_export(path: str) -> List[dict]:
         mapping = item.get("mapping", {})
         messages = []
 
-        # Build ordered message list from mapping
-        def collect(node_id, visited=None):
-            if visited is None:
-                visited = set()
+        # Build ordered message list from mapping — iterative BFS to avoid
+        # hitting Python's recursion limit on long exports (1000+ nodes).
+        all_children: set = set()
+        for node in mapping.values():
+            for c in node.get("children", []):
+                all_children.add(c)
+        roots = [nid for nid in mapping if nid not in all_children]
+
+        from collections import deque
+        queue: deque = deque(roots)
+        visited: set = set()
+        while queue:
+            node_id = queue.popleft()
             if node_id in visited or node_id not in mapping:
-                return
+                continue
             visited.add(node_id)
             node = mapping[node_id]
             msg = node.get("message")
@@ -80,16 +89,7 @@ def import_chatgpt_export(path: str) -> List[dict]:
                     if text.strip():
                         messages.append({"role": role, "content": text.strip()})
             for child_id in node.get("children", []):
-                collect(child_id, visited)
-
-        # Find root nodes
-        all_children = set()
-        for node in mapping.values():
-            for c in node.get("children", []):
-                all_children.add(c)
-        roots = [nid for nid in mapping if nid not in all_children]
-        for root in roots:
-            collect(root)
+                queue.append(child_id)
 
         if messages:
             convs.append(_new_conv(title, messages))

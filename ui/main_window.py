@@ -445,27 +445,41 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        # Auto-tune if enabled
+        # Auto-tune if enabled — run hardware detection off the main thread
         if self._sm.get("model.auto_threads", True) or self._sm.get("model.auto_gpu_layers", True):
-            try:
-                from backend.hardware_detector import detect_system
-                from backend.auto_tuner import auto_tune
-                hw = detect_system()
-                result = auto_tune(hw, model_name=Path(path).stem, model_path=path)
-                if self._sm.get("model.auto_threads", True):
-                    self._sm.set("model.n_threads", result.n_threads)
-                    self._sm.set("model.n_threads_batch", result.n_threads_batch)
-                if self._sm.get("model.auto_gpu_layers", True):
-                    self._sm.set("model.n_gpu_layers", result.n_gpu_layers)
-                    self._sm.set("model.type_k", result.type_k)
-                    self._sm.set("model.type_v", result.type_v)
-                self._sm.set("model.n_ctx", result.n_ctx)
-                self._sm.set("model.n_batch", result.n_batch)
-                self._sm.set("model.flash_attn", result.flash_attn)
-            except Exception:
-                pass
+            from PySide6.QtCore import QThread, Signal as _Signal
 
-        self._start_model_load_worker(path)
+            sm = self._sm
+            _path = path
+
+            class _AutoTuneWorker(QThread):
+                tuned = _Signal()
+
+                def run(self_):
+                    try:
+                        from backend.hardware_detector import detect_system
+                        from backend.auto_tuner import auto_tune
+                        hw = detect_system()
+                        result = auto_tune(hw, model_name=Path(_path).stem, model_path=_path)
+                        if sm.get("model.auto_threads", True):
+                            sm.set("model.n_threads", result.n_threads)
+                            sm.set("model.n_threads_batch", result.n_threads_batch)
+                        if sm.get("model.auto_gpu_layers", True):
+                            sm.set("model.n_gpu_layers", result.n_gpu_layers)
+                            sm.set("model.type_k", result.type_k)
+                            sm.set("model.type_v", result.type_v)
+                        sm.set("model.n_ctx", result.n_ctx)
+                        sm.set("model.n_batch", result.n_batch)
+                        sm.set("model.flash_attn", result.flash_attn)
+                    except Exception:
+                        pass
+                    self_.tuned.emit()
+
+            self._autotune_worker = _AutoTuneWorker()
+            self._autotune_worker.tuned.connect(lambda: self._start_model_load_worker(_path))
+            self._autotune_worker.start()
+        else:
+            self._start_model_load_worker(path)
 
     def _start_model_load_worker(self, path: str):
         """Launch LoadWorker; show progress dialog; timeout after 60 s."""
@@ -494,6 +508,11 @@ class MainWindow(QMainWindow):
             type_k=self._sm.get("model.type_k", 1),
             type_v=self._sm.get("model.type_v", 1),
         )
+        # Stop any previous load in flight before starting a new one
+        prev = getattr(self, "_load_worker", None)
+        if prev is not None and prev.isRunning():
+            prev.terminate()
+            prev.wait(3000)
         self._load_worker = worker  # keep reference alive
 
         def on_finished():
@@ -851,8 +870,19 @@ class MainWindow(QMainWindow):
         if enabled:
             api_server.run_in_thread(port)
 
+    def _confirm_mcp_command(self, command: str) -> bool:
+        """Ask user to approve a stdio MCP command on first use."""
+        reply = QMessageBox.question(
+            self,
+            "Allow MCP Server?",
+            f"An MCP server wants to run:\n\n  <b>{command}</b>\n\n"
+            "Only allow commands you trust. This approval is remembered for this session.",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        return reply == QMessageBox.Yes
+
     def _mcp_connect(self, cfg: dict):
-        ok = self._mcpm.connect_server(cfg)
+        ok = self._mcpm.connect_server(cfg, confirm_callback=self._confirm_mcp_command)
         self.status.showMessage(f"MCP: {cfg['name']} {'connected' if ok else 'failed'}", 3000)
         self.chat.update_mcp_status(self._mcpm.server_status())
 
@@ -938,10 +968,32 @@ class MainWindow(QMainWindow):
         if not self._mm.is_loaded():
             QMessageBox.warning(self, "No Model", "Load a model to merge branches.")
             return
-        ok = self._cm.merge_branch(self._conv, source_branch, self._mm, self._sm.all())
-        if ok:
-            self._save_current()
-            self.chat.set_conversation(self._conv)
+
+        from PySide6.QtCore import QThread, Signal as _Signal
+
+        cm = self._cm
+        conv = self._conv
+        mm = self._mm
+        sm_all = self._sm.all()
+
+        class _MergeWorker(QThread):
+            done = _Signal(bool)
+
+            def run(self_):
+                try:
+                    result = cm.merge_branch(conv, source_branch, mm, sm_all)
+                    self_.done.emit(result)
+                except Exception:
+                    self_.done.emit(False)
+
+        def _on_merge_done(ok: bool):
+            if ok:
+                self._save_current()
+                self.chat.set_conversation(self._conv)
+
+        self._merge_worker = _MergeWorker()
+        self._merge_worker.done.connect(_on_merge_done)
+        self._merge_worker.start()
 
     def _delete_branch(self, branch_id: str):
         if not self._conv:
@@ -1073,16 +1125,27 @@ class MainWindow(QMainWindow):
         self._tray.set_status(f"Sync: {status}")
 
     def _extract_memories_async(self, messages: list):
-        """Run memory extraction in background (non-blocking)."""
-        QTimer.singleShot(1500, lambda: self._do_extract_memories(messages))
+        """Run memory extraction in a background QThread (non-blocking)."""
+        from PySide6.QtCore import QThread
 
-    def _do_extract_memories(self, messages: list):
-        facts = self._memory_extractor.extract(messages, self._mm)
-        for item in facts:
-            self._memory_vault.remember(
-                item.get("category", "facts"),
-                item.get("fact", ""),
-            )
+        mm = self._mm
+        extractor = self._memory_extractor
+        vault = self._memory_vault
+
+        class _MemExtractWorker(QThread):
+            def run(self_):
+                try:
+                    facts = extractor.extract(messages, mm)
+                    for item in facts:
+                        vault.remember(
+                            item.get("category", "facts"),
+                            item.get("fact", ""),
+                        )
+                except Exception:
+                    pass
+
+        self._mem_extract_worker = _MemExtractWorker()
+        self._mem_extract_worker.start()
 
     def _index_conversation(self, conv: dict):
         """Store a lightweight keyword summary for the conversation."""

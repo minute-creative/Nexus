@@ -5,6 +5,7 @@ Flow:
   2. User clicks "Update now" → download_update() streams the .exe to a temp location
   3. Download done → user clicks "Restart" → apply_update() replaces the running exe and relaunches
 """
+import hashlib
 import os
 import sys
 import shutil
@@ -86,8 +87,9 @@ class UpdateDownloader(QThread):
         self.expected_size = expected_size
 
     def run(self):
+        temp_dir = Path(tempfile.gettempdir()) / "nexus_update"
+        part = None
         try:
-            temp_dir = Path(tempfile.gettempdir()) / "nexus_update"
             temp_dir.mkdir(exist_ok=True)
             dest = temp_dir / "Nexus_new.exe"
             part = dest.with_suffix(".exe.part")
@@ -102,9 +104,19 @@ class UpdateDownloader(QThread):
                         self.progress.emit(downloaded, total)
 
             part.rename(dest)
+            # SHA-256 logged for future verification against a release manifest.
+            # TODO: fetch sha256sums.txt from the GitHub release, parse the .exe
+            # line, assert match, and raise ValueError on mismatch.
+            sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+            print(f"[updater] downloaded {dest.name} SHA-256={sha}")
             self.finished.emit(str(dest))
 
         except Exception as e:
+            if part is not None:
+                try:
+                    part.unlink(missing_ok=True)
+                except Exception:
+                    pass
             self.error.emit(str(e))
 
 
@@ -134,13 +146,18 @@ def apply_update(new_exe_path: str):
         os.startfile(str(current))
         sys.exit(0)
     except Exception:
-        # Fallback: batch script approach
+        # Fallback: batch script approach.
+        # Paths are sanitised: interior double-quotes doubled so the bat parser
+        # never sees an unbalanced quote (standard cmd.exe escaping).
+        def _bat_path(p: str) -> str:
+            return p.replace('"', '""')
+
         bat = current.parent / "_nexus_update.bat"
         bat.write_text(
             f'@echo off\n'
             f'timeout /t 2 /nobreak >nul\n'
-            f'copy /y "{new_exe_path}" "{current}"\n'
-            f'start "" "{current}"\n'
+            f'copy /y "{_bat_path(new_exe_path)}" "{_bat_path(str(current))}"\n'
+            f'start "" "{_bat_path(str(current))}"\n'
             f'del "%~f0"\n',
             encoding="utf-8",
         )

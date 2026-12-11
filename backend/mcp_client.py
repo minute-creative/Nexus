@@ -78,6 +78,8 @@ class MCPManager:
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
+        # Commands the user has approved for stdio execution this session
+        self._approved_commands: set = set()
 
     def _run_loop(self):
         asyncio.set_event_loop(self._loop)
@@ -87,8 +89,23 @@ class MCPManager:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout=30)
 
-    def connect_server(self, config: dict) -> bool:
+    def connect_server(self, config: dict, confirm_callback=None) -> bool:
+        """Connect to an MCP server.
+
+        For stdio transports, confirm_callback(command: str) -> bool is called
+        the first time a given command is used. If it returns False the
+        connection is rejected. Pass None to auto-approve (non-interactive use).
+        """
         name = config.get("name", "unnamed")
+        transport = config.get("transport", "stdio")
+        if transport == "stdio":
+            cmd = config.get("command", "")
+            if cmd not in self._approved_commands:
+                if confirm_callback is not None:
+                    if not confirm_callback(cmd):
+                        print(f"MCP connect rejected by user ({name}): {cmd}")
+                        return False
+                self._approved_commands.add(cmd)
         server = MCPServer(config)
         try:
             self._run(server.connect())
@@ -122,6 +139,27 @@ class MCPManager:
         if server_name not in self._servers:
             raise RuntimeError(f"Server '{server_name}' not connected")
         return self._run(self._servers[server_name].call_tool(tool_name, arguments))
+
+    def call_tool_async(self, server_name: str, tool_name: str, arguments: dict,
+                        on_result=None, on_error=None, timeout: float = 30.0):
+        """Call a tool without blocking the caller.
+
+        on_result(result) and on_error(msg) are called from a daemon thread
+        when the call completes or times out.
+        """
+        def _run():
+            try:
+                result = self._run(
+                    self._servers[server_name].call_tool(tool_name, arguments)
+                )
+                if on_result:
+                    on_result(result)
+            except Exception as e:
+                if on_error:
+                    on_error(str(e))
+
+        t = threading.Thread(target=_run, daemon=True)
+        t.start()
 
     def server_status(self) -> Dict[str, bool]:
         return {name: s.connected for name, s in self._servers.items()}

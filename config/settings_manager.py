@@ -169,8 +169,10 @@ class SettingsManager:
         self.save()
 
     def save(self):
-        with open(self.settings_path, "w") as f:
+        tmp = self.settings_path.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self._settings, f, indent=2)
+        os.replace(tmp, self.settings_path)
 
     def all(self):
         return self._settings
@@ -190,8 +192,10 @@ class SettingsManager:
 
     def save_conversation(self, conv):
         path = self.base_dir / "conversations" / f"{conv['id']}.json"
-        with open(path, "w") as f:
+        tmp = path.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(conv, f, indent=2)
+        os.replace(tmp, path)
 
     def load_conversations(self):
         convs = []

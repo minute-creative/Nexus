@@ -17,7 +17,11 @@ class VadDetector:
         self._sample_rate = sample_rate
         self._silero = None
         self._torch = None
-        self._load_silero()
+        self._silero_ready = False
+        import threading
+        self._load_lock = threading.Event()
+        t = threading.Thread(target=self._load_silero, daemon=True)
+        t.start()
 
     def _load_silero(self):
         try:
@@ -31,8 +35,11 @@ class VadDetector:
             )
             self._silero = model
             self._torch = torch
+            self._silero_ready = True
         except Exception:
             pass  # fall back to RMS
+        finally:
+            self._load_lock.set()
 
     def is_speech(self, audio_chunk: bytes, sample_rate: int | None = None) -> bool:
         """Return True if the chunk likely contains speech.
@@ -40,7 +47,7 @@ class VadDetector:
         audio_chunk: raw 16-bit PCM bytes, mono.
         """
         sr = sample_rate or self._sample_rate
-        if self._silero is not None and self._torch is not None:
+        if self._silero_ready and self._silero is not None and self._torch is not None:
             return self._silero_vad(audio_chunk, sr)
         return self._rms_vad(audio_chunk)
 
