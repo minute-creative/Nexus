@@ -39,6 +39,7 @@ from ui.crash_dialog import CrashDialog
 from ui.profile_selector import ProfileSwitcher
 from ui.memory_panel import MemoryPanel
 from ui.sync_status_widget import SyncStatusWidget
+from ui.command_palette import CommandPalette
 from backend.document_indexer import DocumentIndexer
 from backend.rag_engine import RAGEngine
 from backend.agent_runner import AgentRunner
@@ -82,6 +83,8 @@ class MainWindow(QMainWindow):
 
         if not self._sm.get("first_run_complete", False):
             QTimer.singleShot(200, self._show_first_run)
+
+        QTimer.singleShot(5000, self._check_unused_models)
 
         self._quick_bar = QuickBar(None)
         self._quick_bar.query_submitted.connect(self._on_quick_query)
@@ -223,8 +226,9 @@ class MainWindow(QMainWindow):
         self._add_action(file_menu, "Settings", "Ctrl+,", self._open_settings)
 
         edit_menu = mb.addMenu("Edit")
-        self._add_action(edit_menu, "Search Conversations", "Ctrl+F",
+        self._add_action(edit_menu, "Search Conversations", "Ctrl+K",
                          self._open_search)
+        self._add_action(edit_menu, "Command Palette…", "Ctrl+/", self._open_command_palette)
         self._add_action(edit_menu, "Prompt Library…", "Ctrl+P", self._open_prompt_library)
 
         branch_menu = mb.addMenu("Branch")
@@ -277,6 +281,19 @@ class MainWindow(QMainWindow):
         self.status = QStatusBar()
         self.setStatusBar(self.status)
 
+        # Offline / local badge (always green when model loaded — differentiator vs cloud AI)
+        self._offline_badge = QLabel("⬤ Local")
+        self._offline_badge.setStyleSheet("color:#22c55e;font-size:11px;padding:0 8px")
+        self._offline_badge.setToolTip("Model running locally — no internet required")
+        self._offline_badge.setVisible(False)
+        self.status.addPermanentWidget(self._offline_badge)
+
+        # Rich model indicator: name · size · t/s
+        self._model_indicator = QLabel()
+        self._model_indicator.setStyleSheet("font-size:11px;color:#a1a1aa;padding:0 8px")
+        self._model_indicator.setVisible(False)
+        self.status.addPermanentWidget(self._model_indicator)
+
         # Model quick-switcher
         self._model_combo = QComboBox()
         self._model_combo.setFixedWidth(200)
@@ -318,11 +335,16 @@ class MainWindow(QMainWindow):
         self.chat.thinking_bar.model_switch_requested.connect(self._on_picker_model_switch)
         self.chat.generation_state_changed.connect(
             lambda g: self._tray.set_generating(g) if hasattr(self, '_tray') else None)
+        self.chat.tps_updated.connect(self._on_tps_updated)
+        self._last_tps = 0.0
         self._sync_picker_models()
 
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._close_current_chat)
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._open_download)
+        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self._open_search)
+        QShortcut(QKeySequence("Escape"), self).activated.connect(self._on_escape)
+        QShortcut(QKeySequence("Ctrl+Slash"), self).activated.connect(self._open_command_palette)
         # _screen_capture and _quick_bar created after _setup_shortcuts; use lambdas with hasattr guards
         QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(
             lambda: self._screen_capture.start() if hasattr(self, '_screen_capture') else None)
@@ -334,19 +356,39 @@ class MainWindow(QMainWindow):
     def _update_status(self):
         if self._mm.is_loaded():
             name = self._mm.model_name()
+            path = self._sm.get("model.path", "")
+            size_str = ""
+            try:
+                if path:
+                    gb = Path(path).stat().st_size / (1024 ** 3)
+                    size_str = f" · {gb:.1f} GB"
+            except Exception:
+                pass
+            tps_str = ""
+            if hasattr(self, "_last_tps") and self._last_tps > 0:
+                tps_str = f" · {self._last_tps:.0f} t/s"
             self.status.showMessage(f"Model: {name}")
             self.sidebar.set_model_label(f"● {name}")
             self.chat.thinking_bar.set_model(name)
+            self._model_indicator.setText(f"{name}{size_str}{tps_str}")
+            self._model_indicator.setVisible(True)
+            self._offline_badge.setVisible(True)
             if hasattr(self, '_tray'):
                 self._tray.set_status(f"Model: {name}")
         else:
             self.status.showMessage("No model loaded — press ↓ to download or ⚙ to configure")
             self.sidebar.set_model_label("No model loaded")
             self.chat.thinking_bar.set_model("")
+            self._model_indicator.setVisible(False)
+            self._offline_badge.setVisible(False)
             if hasattr(self, '_tray'):
                 self._tray.set_status("No model loaded")
         self._refresh_model_combo()
         self._sync_picker_models()
+
+    def _on_tps_updated(self, tps: float):
+        self._last_tps = tps
+        self._update_status()
 
     def _scan_model_paths(self) -> list:
         candidates = []
@@ -375,6 +417,34 @@ class MainWindow(QMainWindow):
 
     def _load_model_with_autotune(self, path: str):
         """Load a model with auto-tuned settings based on hardware + GGUF metadata."""
+        # Pre-load RAM mismatch check
+        try:
+            import psutil
+            model_gb = Path(path).stat().st_size / (1024 ** 3)
+            avail_gb = psutil.virtual_memory().available / (1024 ** 3)
+            if model_gb * 1.3 > avail_gb:
+                msg = QMessageBox(self)
+                msg.setWindowTitle("Low Memory Warning")
+                msg.setIcon(QMessageBox.Warning)
+                msg.setText(
+                    f"<b>{Path(path).name}</b> requires ~{model_gb * 1.3:.1f} GB "
+                    f"but only {avail_gb:.1f} GB is available."
+                )
+                msg.setInformativeText(
+                    "Loading this model may cause heavy swapping and very slow generation.\n\n"
+                    "Options:\n"
+                    "• Load anyway (may be slow)\n"
+                    "• Choose a smaller model (Q4_K_M or fewer parameters)\n"
+                    "• Close other applications to free RAM"
+                )
+                msg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
+                msg.button(QMessageBox.Ok).setText("Load Anyway")
+                msg.button(QMessageBox.Cancel).setText("Cancel")
+                if msg.exec() == QMessageBox.Cancel:
+                    return
+        except Exception:
+            pass
+
         # Auto-tune if enabled
         if self._sm.get("model.auto_threads", True) or self._sm.get("model.auto_gpu_layers", True):
             try:
@@ -409,6 +479,11 @@ class MainWindow(QMainWindow):
                           type_k=self._sm.get("model.type_k", 1),
                           type_v=self._sm.get("model.type_v", 1))
             self._sm.set("model.path", path)
+            # Stamp last-used time for auto-delete tracking
+            import time as _time
+            used_map = self._sm.get("model.last_used", {})
+            used_map[path] = int(_time.time())
+            self._sm.set("model.last_used", used_map)
             self._update_status()
         except MemoryError as e:
             msg = QMessageBox(self)
@@ -520,6 +595,52 @@ class MainWindow(QMainWindow):
     def _close_current_chat(self):
         if self._conv:
             self._delete_conversation(self._conv["id"])
+
+    def _on_escape(self):
+        """Escape stops generation if running, otherwise clears the input."""
+        if self.chat._worker and self.chat._worker.isRunning():
+            self.chat._stop()
+        else:
+            self.chat.input.clear()
+
+    def _open_command_palette(self):
+        """Ctrl+/ — searchable list of all actions."""
+        actions = [
+            ("new_chat",       "New Chat",                  "Ctrl+N"),
+            ("search",         "Search Conversations",      "Ctrl+K"),
+            ("settings",       "Settings",                  "Ctrl+,"),
+            ("download",       "Download Model",            "Ctrl+D"),
+            ("export_md",      "Export Conversation (MD)",  ""),
+            ("export_pdf",     "Export Conversation (PDF)", ""),
+            ("prompt_library", "Prompt Library",            "Ctrl+P"),
+            ("new_branch",     "New Branch",                "Ctrl+B"),
+            ("agent",          "Open Agent",                "Ctrl+Shift+A"),
+            ("memory",         "Memory Vault",              "Ctrl+Shift+M"),
+            ("model_browser",  "Model Browser",             ""),
+            ("toggle_theme",   "Toggle Theme",              ""),
+        ]
+        palette = CommandPalette(actions, self)
+        palette.action_triggered.connect(self._on_palette_action)
+        palette.exec()
+
+    def _on_palette_action(self, action_id: str):
+        dispatch = {
+            "new_chat":       self._new_chat,
+            "search":         self._open_search,
+            "settings":       self._open_settings,
+            "download":       self._open_download,
+            "export_md":      lambda: self.chat._export_conversation(),
+            "export_pdf":     lambda: self.chat._export_conversation_pdf(),
+            "prompt_library": self._open_prompt_library,
+            "new_branch":     self._create_branch,
+            "agent":          self._open_agent_tab,
+            "memory":         self._open_memory_tab,
+            "model_browser":  lambda: self._open_settings_tab("Models"),
+            "toggle_theme":   self._toggle_theme,
+        }
+        fn = dispatch.get(action_id)
+        if fn:
+            fn()
 
     def _on_title_changed(self, title: str):
         self._save_current()
@@ -809,6 +930,52 @@ class MainWindow(QMainWindow):
         self._hotkeys.stop()
         from PySide6.QtWidgets import QApplication
         QApplication.instance().quit()
+
+    # ── Auto-delete unused models ─────────────────────────────────────────────
+
+    def _check_unused_models(self):
+        """Prompt to delete models unused for 30+ days. Runs once at startup."""
+        import time as _time
+        DAYS_30 = 30 * 24 * 3600
+        now = int(_time.time())
+        used_map = self._sm.get("model.last_used", {})
+        current = self._sm.get("model.path", "")
+        stale = []
+        for path, last_used in used_map.items():
+            if path == current:
+                continue
+            if not Path(path).exists():
+                continue
+            if now - last_used > DAYS_30:
+                try:
+                    gb = Path(path).stat().st_size / (1024 ** 3)
+                    stale.append((path, gb))
+                except Exception:
+                    pass
+        if not stale:
+            return
+        total_gb = sum(gb for _, gb in stale)
+        names = "\n".join(f"  • {Path(p).name} ({gb:.1f} GB)" for p, gb in stale)
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Free Up Disk Space?")
+        msg.setIcon(QMessageBox.Question)
+        msg.setText(
+            f"These models haven't been used in 30+ days and are using "
+            f"{total_gb:.1f} GB of disk space:"
+        )
+        msg.setInformativeText(names)
+        msg.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        msg.button(QMessageBox.Yes).setText(f"Delete ({total_gb:.1f} GB)")
+        msg.button(QMessageBox.No).setText("Keep All")
+        if msg.exec() == QMessageBox.Yes:
+            for path, _ in stale:
+                try:
+                    Path(path).unlink()
+                    del used_map[path]
+                except Exception:
+                    pass
+            self._sm.set("model.last_used", used_map)
+            self._refresh_model_combo()
 
     # ── Drag-and-drop ─────────────────────────────────────────────────────────
 

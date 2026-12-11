@@ -843,3 +843,82 @@ class TestPluginMarketplace:
             pm = PluginManager(d)
             marketplace = PluginMarketplace(pm)
             assert marketplace._list.count() >= 1  # placeholder item
+
+
+class TestCommandPalette:
+    def test_palette_shows_actions(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])
+        from ui.command_palette import CommandPalette
+        actions = [("new_chat", "New Chat", "Ctrl+N"), ("settings", "Settings", "Ctrl+,")]
+        palette = CommandPalette(actions)
+        assert palette._list.count() == 2
+
+    def test_palette_filter_narrows_list(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])
+        from ui.command_palette import CommandPalette
+        actions = [("new_chat", "New Chat", "Ctrl+N"), ("settings", "Settings", "Ctrl+,")]
+        palette = CommandPalette(actions)
+        palette._search.setText("new")
+        assert palette._list.count() == 1
+
+    def test_palette_action_triggered(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])
+        from ui.command_palette import CommandPalette
+        actions = [("new_chat", "New Chat", "Ctrl+N")]
+        palette = CommandPalette(actions)
+        triggered = []
+        palette.action_triggered.connect(triggered.append)
+        palette._list.setCurrentRow(0)
+        palette._on_activate(palette._list.currentItem())
+        assert triggered == ["new_chat"]
+
+
+class TestTpsTracking:
+    def test_chat_widget_has_tps_signal(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])
+        from unittest.mock import MagicMock
+        from ui.chat_widget import ChatWidget
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        mm.model_name.return_value = ""
+        mm.context_info.return_value = {"ratio": 0.0}
+        from backend.context_manager import ContextManager
+        cm = ContextManager()
+        sm = MagicMock()
+        sm.all.return_value = {}
+        sm.get.return_value = None
+        mcp = MagicMock()
+        cw = ChatWidget(mm, cm, sm, mcp)
+        assert hasattr(cw, "tps_updated")
+
+    def test_slow_bar_initially_hidden(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])
+        from unittest.mock import MagicMock
+        from ui.chat_widget import ChatWidget
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        mm.model_name.return_value = ""
+        mm.context_info.return_value = {"ratio": 0.0}
+        from backend.context_manager import ContextManager
+        cm = ContextManager()
+        sm = MagicMock()
+        sm.all.return_value = {}
+        sm.get.return_value = None
+        mcp = MagicMock()
+        cw = ChatWidget(mm, cm, sm, mcp)
+        assert not cw._slow_bar.isVisible()

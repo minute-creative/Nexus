@@ -1,5 +1,6 @@
 import base64
 import re
+import time
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -598,6 +599,7 @@ class ChatWidget(QWidget):
     title_changed = Signal(str)        # emitted after auto-title
     generation_state_changed = Signal(bool)  # True=started, False=finished
     conversation_finished = Signal(list)     # all messages after a generation completes
+    tps_updated = Signal(float)              # tokens/sec after each generation
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
@@ -615,6 +617,9 @@ class ChatWidget(QWidget):
         self._memory_vault = None
         self._rag_engine = None
         self._extract_turn_counter = 0
+        self._gen_start: float = 0.0
+        self._token_count: int = 0
+        self._last_tps: float = 0.0
         self._setup_ui()
 
     def set_memory_vault(self, vault):
@@ -681,6 +686,29 @@ class ChatWidget(QWidget):
         self.compress_bar.setStyleSheet("background:#1a1a2e;color:#60a5fa;font-size:11px;padding:4px 16px;border-bottom:1px solid #27272a")
         self.compress_bar.setVisible(False)
         layout.addWidget(self.compress_bar)
+
+        # ── Slow-performance infobar (shown when TPS < 3)
+        self._slow_bar = QFrame()
+        self._slow_bar.setStyleSheet(
+            "QFrame{background:#1c1a0e;border-bottom:1px solid #78350f}"
+        )
+        slow_row = QHBoxLayout(self._slow_bar)
+        slow_row.setContentsMargins(16, 6, 16, 6)
+        slow_lbl = QLabel("⚠ Generation is slow. Your GPU may not be active.")
+        slow_lbl.setStyleSheet("color:#fbbf24;font-size:11px")
+        slow_row.addWidget(slow_lbl, 1)
+        slow_why = QPushButton("Why?")
+        slow_why.setFixedSize(44, 22)
+        slow_why.setStyleSheet("background:#78350f;color:#fde68a;border:none;border-radius:4px;font-size:11px")
+        slow_why.clicked.connect(self._show_slow_explainer)
+        slow_row.addWidget(slow_why)
+        slow_close = QPushButton("✕")
+        slow_close.setFixedSize(22, 22)
+        slow_close.setStyleSheet("background:transparent;color:#a16207;border:none;font-size:11px")
+        slow_close.clicked.connect(lambda: self._slow_bar.setVisible(False))
+        slow_row.addWidget(slow_close)
+        self._slow_bar.setVisible(False)
+        layout.addWidget(self._slow_bar)
 
         # ── Welcome screen (shown when conversation is empty)
         self._welcome = WelcomeScreen()
@@ -1177,6 +1205,8 @@ class ChatWidget(QWidget):
         self._current_bubble = MessageBubble("assistant")
         self._insert_bubble(self._current_bubble)
         self._set_generating(True)
+        self._gen_start = time.monotonic()
+        self._token_count = 0
 
         self._worker = InferenceWorker(self._mm, final_messages, gen)
         self._worker.token_received.connect(self._on_token)
@@ -1186,6 +1216,7 @@ class ChatWidget(QWidget):
         self._worker.start()
 
     def _on_token(self, tok: str):
+        self._token_count += 1
         if self._current_bubble:
             self._current_bubble.append_text(tok)
         self._scroll_to_bottom()
@@ -1195,6 +1226,13 @@ class ChatWidget(QWidget):
             self._current_bubble.append_think(tok)
 
     def _on_finished(self, full_text: str, user_msg: dict, prev_messages: list):
+        # Compute and emit TPS
+        elapsed = time.monotonic() - self._gen_start
+        if elapsed > 0.5 and self._token_count > 5:
+            self._last_tps = self._token_count / elapsed
+            self.tps_updated.emit(self._last_tps)
+            if self._last_tps < 3.0:
+                self._slow_bar.setVisible(True)
         self._set_generating(False)
         if not self._conv:
             return
@@ -1292,8 +1330,14 @@ class ChatWidget(QWidget):
         messages = self._cm.get_branch_messages(self._conv)
         title = self._conv.get("title", "conversation")
         safe = re.sub(r"[^\w\-_]", "_", title)[:50]
-        path, _ = QFileDialog.getSaveFileName(self, "Export Conversation", f"{safe}.md", "Markdown (*.md)")
+        path, selected = QFileDialog.getSaveFileName(
+            self, "Export Conversation", f"{safe}.md",
+            "Markdown (*.md);;PDF (*.pdf)"
+        )
         if not path:
+            return
+        if selected == "PDF (*.pdf)":
+            self._export_conversation_pdf()
             return
         lines = [f"# {title}\n"]
         for m in messages:
@@ -1309,6 +1353,63 @@ class ChatWidget(QWidget):
                 lines.append(f"## Nexus\n{content}\n")
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
+
+    def _show_slow_explainer(self):
+        """Explain why generation is slow and how to fix it."""
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Why is generation slow?")
+        msg.setIcon(QMessageBox.Information)
+        tps_text = f"{self._last_tps:.1f} tokens/sec" if self._last_tps > 0 else "< 3 tokens/sec"
+        msg.setText(
+            f"<b>Current speed: {tps_text}</b><br><br>"
+            "Fast generation requires GPU offloading. Common causes:"
+        )
+        msg.setInformativeText(
+            "• GPU layers = 0: open Settings → Model → GPU Layers and set to max\n"
+            "• No GPU detected: Nexus may be running the CPU-only build\n"
+            "• Model too large for VRAM: try a smaller quantization (Q4_K_M)\n"
+            "• iGPU detected but slow: integrated graphics share RAM bandwidth\n\n"
+            "Tip: 'Est. TPS' in the Model Browser shows expected speed for each model."
+        )
+        msg.exec()
+
+    def _export_conversation_pdf(self):
+        """Export conversation to PDF via Qt's print system."""
+        if not self._conv:
+            return
+        messages = self._cm.get_branch_messages(self._conv)
+        if not messages:
+            return
+        title = self._conv.get("title", "conversation")
+        safe = re.sub(r"[^\w\s-]", "", title)[:50]
+        path, _ = QFileDialog.getSaveFileName(self, "Export as PDF", f"{safe}.pdf", "PDF (*.pdf)")
+        if not path:
+            return
+        try:
+            from PySide6.QtPrintSupport import QPrinter
+            from PySide6.QtGui import QTextDocument
+            printer = QPrinter(QPrinter.HighResolution)
+            printer.setOutputFormat(QPrinter.PdfFormat)
+            printer.setOutputFileName(path)
+            doc = QTextDocument()
+            html_lines = [f"<h1>{title}</h1>"]
+            for m in messages:
+                role = m.get("role", "")
+                content = m.get("content", "")
+                if isinstance(content, list):
+                    content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+                if role == "system":
+                    html_lines.append(f"<p><i><b>System:</b> {content}</i></p>")
+                elif role == "user":
+                    html_lines.append(f"<h3>You</h3><p>{content}</p>")
+                elif role == "assistant":
+                    html_lines.append(f"<h3>Nexus</h3><p>{content}</p>")
+            doc.setHtml("".join(html_lines))
+            doc.print_(printer)
+        except ImportError:
+            QMessageBox.warning(self, "PDF Export", "PDF export requires PySide6.QtPrintSupport.")
+        except Exception as e:
+            QMessageBox.warning(self, "PDF Export Failed", str(e))
 
     def save_kv_before_switch(self):
         if self._conv and self._mm.is_loaded():
