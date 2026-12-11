@@ -15,6 +15,7 @@ from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING
 from backend.context_manager import ContextManager
 from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
 from backend.persona_engine import inject_into_messages, extract_facts_prompt, parse_extracted_facts
+from backend.win_notifications import send_toast, should_notify
 
 # ── Syntax highlighting ─────────────────────────────────────────────────────
 
@@ -1212,6 +1213,11 @@ class ChatWidget(QWidget):
 
         self._update_ctx()
         self._scroll_to_bottom()
+
+        # Background toast when window is not focused
+        if should_notify():
+            snippet = full_text[:80].replace("\n", " ")
+            send_toast("Nexus", snippet)
 
         # Auto-extract facts from conversation into memory vault (background)
         if self._memory_vault and self._mm.is_loaded():

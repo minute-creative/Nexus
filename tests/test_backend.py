@@ -1998,3 +1998,155 @@ class TestJsonMode:
         mm._model = FakeModel()
         mm.complete_json([{"role": "user", "content": "give json"}], {})
         assert called_kwargs.get("response_format") == {"type": "json_object"}
+
+
+# ── Win Notifications (6.5) ──────────────────────────────────────────────────
+
+class TestWinNotifications:
+    def test_send_toast_returns_false_on_non_windows(self):
+        from backend.win_notifications import send_toast
+        # In Linux CI, all backend attempts fail → returns False
+        result = send_toast("Test", "body")
+        assert result is False
+
+    def test_should_notify_returns_bool(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])
+        from backend.win_notifications import should_notify
+        result = should_notify()
+        assert isinstance(result, bool)
+
+    def test_send_toast_non_windows_no_import_error(self):
+        # Must not raise even when winrt / win10toast absent
+        try:
+            from backend.win_notifications import send_toast
+            send_toast("x", "y")
+        except Exception as exc:
+            pytest.fail(f"send_toast raised {exc}")
+
+
+# ── VAD Detector (10.3) ──────────────────────────────────────────────────────
+
+class TestVadDetector:
+    def test_rms_silence_is_not_speech(self):
+        import struct
+        from backend.vad_detector import VadDetector
+        vad = VadDetector()
+        # 160 samples of near-zero audio (silence)
+        silent = struct.pack("<160h", *([0] * 160))
+        assert vad.is_speech(silent, 16000) is False
+
+    def test_rms_loud_is_speech(self):
+        import struct
+        from backend.vad_detector import VadDetector
+        vad = VadDetector()
+        # 160 samples at max amplitude → RMS well above threshold
+        loud = struct.pack("<160h", *([32000] * 160))
+        assert vad.is_speech(loud, 16000) is True
+
+    def test_threshold_configurable(self):
+        from backend.vad_detector import VadDetector
+        vad = VadDetector(threshold=0.001)
+        assert vad._threshold == 0.001
+
+    def test_is_speech_returns_bool(self):
+        import struct
+        from backend.vad_detector import VadDetector
+        vad = VadDetector()
+        data = struct.pack("<160h", *([1000] * 160))
+        result = vad.is_speech(data, 16000)
+        assert isinstance(result, bool)
+
+
+# ── Whisper Manager (10.3 upgrade) ──────────────────────────────────────────
+
+class TestWhisperManager:
+    def test_manager_starts_unloaded(self):
+        from backend.transcriber import WhisperManager
+        wm = WhisperManager()
+        assert not wm.is_loaded()
+
+    def test_get_manager_returns_singleton(self):
+        from backend.transcriber import get_manager
+        a = get_manager()
+        b = get_manager()
+        assert a is b
+
+    def test_transcribe_file_raises_when_model_missing(self):
+        from backend.transcriber import WhisperManager
+        wm = WhisperManager()
+        # faster_whisper not installed in CI → load() returns False → raises
+        with pytest.raises((RuntimeError, Exception)):
+            wm.transcribe_file("/nonexistent/file.wav")
+
+    def test_transcribe_chunk_returns_empty_when_model_missing(self):
+        from backend.transcriber import WhisperManager
+        wm = WhisperManager()
+        # faster_whisper not in CI → load() fails → returns ""
+        result = wm.transcribe_chunk(b"\x00" * 100, 16000)
+        assert result == ""
+
+
+# ── Speculative Decoding (10.4) ──────────────────────────────────────────────
+
+class TestSpeculativeDecoding:
+    def test_load_draft_nonexistent_returns_false(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        assert mm.load_draft("/nonexistent/draft.gguf") is False
+
+    def test_has_draft_false_by_default(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        assert mm.has_draft() is False
+
+    def test_unload_draft_safe_when_none(self):
+        from backend.model_manager import ModelManager
+        mm = ModelManager()
+        mm.unload_draft()  # must not raise
+
+    def test_load_draft_sets_has_draft(self, tmp_path):
+        """Load with a fake .gguf (mocked Llama) → has_draft() becomes True."""
+        import sys
+        from unittest.mock import MagicMock
+        fake_gguf = tmp_path / "draft.gguf"
+        fake_gguf.write_bytes(b"\x00" * 64)
+        fake_llama_cpp = MagicMock()
+        fake_llama_cpp.Llama = MagicMock(return_value=MagicMock())
+        sys.modules.setdefault("llama_cpp", fake_llama_cpp)
+        old = sys.modules.get("llama_cpp")
+        sys.modules["llama_cpp"] = fake_llama_cpp
+        try:
+            from backend.model_manager import ModelManager
+            mm = ModelManager()
+            result = mm.load_draft(str(fake_gguf))
+            assert result is True
+            assert mm.has_draft() is True
+        finally:
+            if old is None:
+                del sys.modules["llama_cpp"]
+            else:
+                sys.modules["llama_cpp"] = old
+
+    def test_unload_draft_clears_has_draft(self, tmp_path):
+        import sys
+        from unittest.mock import MagicMock
+        fake_gguf = tmp_path / "draft2.gguf"
+        fake_gguf.write_bytes(b"\x00" * 64)
+        fake_llama_cpp = MagicMock()
+        fake_llama_cpp.Llama = MagicMock(return_value=MagicMock())
+        old = sys.modules.get("llama_cpp")
+        sys.modules["llama_cpp"] = fake_llama_cpp
+        try:
+            from backend.model_manager import ModelManager
+            mm = ModelManager()
+            mm.load_draft(str(fake_gguf))
+            mm.unload_draft()
+            assert mm.has_draft() is False
+        finally:
+            if old is None:
+                del sys.modules["llama_cpp"]
+            else:
+                sys.modules["llama_cpp"] = old
