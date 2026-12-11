@@ -759,3 +759,87 @@ class TestAgentPanelFull:
         auto = AutomationManager()
         p = AgentPanel(runner, auto)
         assert p._wf_list.count() >= 2
+
+
+class TestModelBrowser:
+    def test_instantiates(self):
+        from ui.model_browser import ModelBrowser
+        mb = ModelBrowser(MagicMock())
+        assert mb is not None
+
+    def test_has_table_and_buttons(self):
+        from ui.model_browser import ModelBrowser
+        mb = ModelBrowser(MagicMock())
+        assert hasattr(mb, '_table')
+        assert hasattr(mb, '_refresh_btn')
+        assert hasattr(mb, '_load_btn')
+
+    def test_refresh_does_not_crash_on_empty_dir(self, tmp_path):
+        from ui.model_browser import ModelBrowser, _ScanWorker
+        from unittest.mock import patch
+        sm = MagicMock()
+        sm.get.return_value = str(tmp_path)
+        mb = ModelBrowser(sm)
+        with patch.object(_ScanWorker, "start"):
+            mb.refresh()
+        assert mb._refresh_btn is not None
+
+
+class TestComparisonView:
+    def test_instantiates(self):
+        from ui.comparison_view import ComparisonView
+        cv = ComparisonView(MagicMock())
+        assert cv is not None
+
+    def test_has_send_button(self):
+        from ui.comparison_view import ComparisonView
+        cv = ComparisonView(MagicMock())
+        assert hasattr(cv, '_send_btn')
+
+    def test_send_with_no_managers_shows_warning(self):
+        from ui.comparison_view import ComparisonView
+        cv = ComparisonView(MagicMock())
+        cv._input.setPlainText("test prompt")
+        cv._on_send()
+        # isVisible() requires a parent window; check the internal visible flag instead
+        assert not cv._warn_label.isHidden()
+
+
+class TestSearchPanel:
+    def test_instantiates(self):
+        from ui.search_panel import SearchPanel
+        sp = SearchPanel(MagicMock())
+        assert sp is not None
+
+    def test_has_input_and_results(self):
+        from ui.search_panel import SearchPanel
+        sp = SearchPanel(MagicMock())
+        assert hasattr(sp, '_input')
+        assert hasattr(sp, '_results')
+
+    def test_empty_query_clears_results(self):
+        from ui.search_panel import SearchPanel
+        sp = SearchPanel(MagicMock())
+        sp._input.setText("")
+        sp._run_search()
+        assert sp._results.count() == 0
+
+
+class TestPluginMarketplace:
+    def test_instantiates(self):
+        from backend.plugin_manager import PluginManager
+        from ui.plugin_marketplace import PluginMarketplace
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pm = PluginManager(d)
+            marketplace = PluginMarketplace(pm)
+            assert marketplace is not None
+
+    def test_empty_dir_shows_placeholder(self):
+        from backend.plugin_manager import PluginManager
+        from ui.plugin_marketplace import PluginMarketplace
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pm = PluginManager(d)
+            marketplace = PluginMarketplace(pm)
+            assert marketplace._list.count() >= 1  # placeholder item

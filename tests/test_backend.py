@@ -1702,3 +1702,151 @@ class TestMachineDetector:
         _, vram_gb, is_intel = machine_detector._detect_gpu_windows()
         assert is_intel is True
         assert vram_gb >= 1.0, "iGPU VRAM must be estimated, not 0.1 GB"
+
+
+# ── Phase 7-10 Backend Tests ─────────────────────────────────────────────────
+
+class TestPluginManager:
+    def test_discover_empty_dir(self, tmp_path):
+        from backend.plugin_manager import PluginManager
+        pm = PluginManager(str(tmp_path))
+        assert pm.discover() == []
+
+    def test_load_valid_plugin(self, tmp_path):
+        import json
+        from backend.plugin_manager import PluginManager
+        plugin_dir = tmp_path / "hello"
+        plugin_dir.mkdir()
+        (plugin_dir / "plugin.json").write_text(json.dumps({
+            "name": "hello", "version": "1.0.0", "hooks": ["tool"]
+        }))
+        (plugin_dir / "main.py").write_text(
+            "def register(r): r.register_tool("
+            "{'function': {'name': 'hello', 'description': 'test', "
+            "'parameters': {'type': 'object', 'properties': {}}}}, "
+            "lambda **kw: 'hi')"
+        )
+        pm = PluginManager(str(tmp_path))
+        ok = pm.load("hello")
+        assert ok
+        assert "hello" in pm.list_loaded()
+
+    def test_load_missing_entry(self, tmp_path):
+        import json
+        from backend.plugin_manager import PluginManager
+        plugin_dir = tmp_path / "broken"
+        plugin_dir.mkdir()
+        (plugin_dir / "plugin.json").write_text(json.dumps({"name": "broken"}))
+        # no main.py
+        pm = PluginManager(str(tmp_path))
+        assert pm.load("broken") is False
+
+    def test_unload_clears_registry(self, tmp_path):
+        import json
+        from backend.plugin_manager import PluginManager
+        plugin_dir = tmp_path / "mytool"
+        plugin_dir.mkdir()
+        (plugin_dir / "plugin.json").write_text(json.dumps({"name": "mytool", "version": "1.0.0"}))
+        (plugin_dir / "main.py").write_text(
+            "def register(r): r.register_tool("
+            "{'function': {'name': 'mytool', 'description': 'x', "
+            "'parameters': {'type': 'object', 'properties': {}}}}, "
+            "lambda **kw: 'ok')"
+        )
+        pm = PluginManager(str(tmp_path))
+        pm.load("mytool")
+        assert len(pm.registry.get_tools()) == 1
+        pm.unload("mytool")
+        assert "mytool" not in pm.list_loaded()
+
+    def test_wants_network_detects_requests(self, tmp_path):
+        import json
+        from backend.plugin_manager import PluginManager
+        plugin_dir = tmp_path / "netplugin"
+        plugin_dir.mkdir()
+        (plugin_dir / "plugin.json").write_text(json.dumps({"name": "netplugin"}))
+        (plugin_dir / "requirements.txt").write_text("requests>=2.28\nhttpx\n")
+        pm = PluginManager(str(tmp_path))
+        assert pm.wants_network("netplugin") is True
+
+    def test_wants_network_clean_plugin(self, tmp_path):
+        import json
+        from backend.plugin_manager import PluginManager
+        plugin_dir = tmp_path / "cleanplugin"
+        plugin_dir.mkdir()
+        (plugin_dir / "plugin.json").write_text(json.dumps({"name": "cleanplugin"}))
+        (plugin_dir / "requirements.txt").write_text("pillow>=9.0\n")
+        pm = PluginManager(str(tmp_path))
+        assert pm.wants_network("cleanplugin") is False
+
+
+class TestModelRouter:
+    def test_no_models_returns_none(self):
+        from backend.model_router import ModelRouter
+        router = ModelRouter()
+        assert router.route("hello") is None
+
+    def test_single_model_always_returned(self):
+        from backend.model_router import ModelRouter
+        router = ModelRouter()
+        router.set_available(["/models/llama.gguf"])
+        assert router.route("write me a poem") == "/models/llama.gguf"
+
+    def test_routes_code_to_coder(self):
+        from backend.model_router import ModelRouter
+        router = ModelRouter()
+        router.set_available(["/models/llama-chat.gguf", "/models/deepseek-coder-7b.gguf"])
+        result = router.route("write a Python function to sort a list")
+        assert "coder" in result.lower()
+
+    def test_routes_vision_task(self):
+        from backend.model_router import ModelRouter, classify_task
+        task = classify_task("What do you see in this image?", has_image=True)
+        assert task == "vision"
+
+    def test_route_with_reason(self):
+        from backend.model_router import ModelRouter
+        router = ModelRouter()
+        router.set_available(["/models/model.gguf"])
+        path, reason = router.route_with_reason("hello")
+        assert path is not None
+        assert isinstance(reason, str)
+
+
+class TestVisionManager:
+    def test_is_vision_model_llava(self):
+        from backend.vision_manager import is_vision_model
+        assert is_vision_model("/models/llava-1.6-mistral.gguf") is True
+
+    def test_is_vision_model_chat_not_vision(self):
+        from backend.vision_manager import is_vision_model
+        assert is_vision_model("/models/llama-3-8b-instruct.gguf") is False
+
+    def test_encode_image_missing_pil(self, monkeypatch):
+        import builtins
+        real_import = builtins.__import__
+        def mock_import(name, *args, **kwargs):
+            if name == "PIL" or name == "PIL.Image":
+                raise ImportError("no PIL")
+            return real_import(name, *args, **kwargs)
+        monkeypatch.setattr(builtins, "__import__", mock_import)
+        from backend import vision_manager
+        # Should return None gracefully when PIL unavailable
+        result = vision_manager._to_pil("nonexistent.png")
+        assert result is None
+
+    def test_vision_manager_has_pending(self):
+        from backend.vision_manager import VisionManager
+        vm = VisionManager()
+        assert vm.has_pending() is False
+        vm._pending_b64 = "abc"
+        assert vm.has_pending() is True
+        vm.clear()
+        assert vm.has_pending() is False
+
+    def test_consume_messages_no_image(self):
+        from backend.vision_manager import VisionManager
+        vm = VisionManager()
+        msgs = vm.consume_messages("hello")
+        assert len(msgs) == 1
+        assert msgs[0]["content"] == "hello"

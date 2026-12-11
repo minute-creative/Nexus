@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from PySide6.QtCore import QThread, Signal
 
@@ -145,13 +146,17 @@ class ModelManager:
     def is_loaded(self) -> bool:
         return self._model is not None
 
+    def current_path(self) -> str:
+        return self._model_path
+
     def load(self, path: str, n_ctx: int = 4096, n_threads: int = 4,
              n_gpu_layers: int = 0, n_batch: int = 512,
              n_threads_batch: int = 0,
              use_mmap: bool = True, use_mlock: bool = False,
              flash_attn: bool = False,
              type_k: int = 1, type_v: int = 1,
-             main_gpu: int = 0, tensor_split=None):
+             main_gpu: int = 0, tensor_split=None,
+             lora_path: str = "", lora_scale: float = 1.0):
         """Load a GGUF model.
 
         type_k / type_v control KV cache quantization:
@@ -193,7 +198,17 @@ class ModelManager:
                 kwargs["main_gpu"] = main_gpu
             if tensor_split:
                 kwargs["tensor_split"] = tensor_split
-        self._model = Llama(**kwargs)
+        if lora_path and Path(lora_path).exists():
+            kwargs["lora_path"] = lora_path
+            kwargs["lora_scale"] = lora_scale
+        try:
+            self._model = Llama(**kwargs)
+        except ValueError as e:
+            if "lora" in str(e).lower():
+                raise ValueError(
+                    f"LoRA adapter incompatible with this model: {e}"
+                ) from e
+            raise
         self._model_path = path
         self._n_ctx = n_ctx
 
@@ -271,3 +286,38 @@ class ModelManager:
             return {"used": used, "total": total, "ratio": used / max(total, 1)}
         except Exception:
             return {"used": 0, "total": self._n_ctx, "ratio": 0.0}
+
+
+class RequantizeWorker(QThread):
+    """Background worker that re-quantizes a GGUF model using llama_cpp."""
+
+    progress = Signal(int)   # 0–100
+    finished = Signal(str)   # destination path on success
+    error = Signal(str)
+
+    _QUANT_TYPES = {
+        "q4_0": 2, "q4_k_m": 15, "q5_0": 8, "q5_k_m": 17,
+        "q6_k": 18, "q8_0": 7, "f16": 1,
+    }
+
+    def __init__(self, src_path: str, dst_path: str, quant_type: str = "q4_k_m"):
+        super().__init__()
+        self._src = src_path
+        self._dst = dst_path
+        self._quant = quant_type.lower()
+
+    def run(self):
+        try:
+            import llama_cpp
+            qt = self._QUANT_TYPES.get(self._quant)
+            if qt is None:
+                self.error.emit(f"Unknown quant type: {self._quant}")
+                return
+            self.progress.emit(10)
+            llama_cpp.llama_model_quantize(self._src, self._dst, qt)
+            self.progress.emit(100)
+            self.finished.emit(self._dst)
+        except AttributeError:
+            self.error.emit("llama_cpp.llama_model_quantize not available in this build.")
+        except Exception as e:
+            self.error.emit(str(e))
