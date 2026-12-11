@@ -217,15 +217,15 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 *These make existing users stay and pay more.*
 
 #### AI Capabilities
-- [ ] **Code execution sandbox** — Run Python/JS in-app, show output in chat. Developers love this.
+- [x] **Code execution sandbox** — Run Python/JS in-app, show output in chat. Developers love this.
 - [ ] **Vision / image understanding** — Wire LLaVA/MobileVLM models for "what's in this screenshot?" beyond the current screen capture
 - [ ] **Local embeddings model** — Better RAG with a dedicated embedding model (nomic-embed, all-MiniLM) rather than keyword search
-- [ ] **Web page reader** — Paste a URL, Nexus fetches and reads it. No browser MCP needed.
+- [x] **Web page reader** — Paste a URL, Nexus fetches and reads it. No browser MCP needed.
 
 #### UX
-- [ ] **Canvas / artifact mode** — Generate documents, code, tables in a side panel users can edit live (like Claude's artifacts)
-- [ ] **Conversation branching visualizer** — Tree view of branches instead of a list. Power users use branching heavily.
-- [ ] **Encrypted memory vault** — Password-protect the vault. Critical for lawyers/doctors.
+- [x] **Canvas / artifact mode** — Generate documents, code, tables in a side panel users can edit live (like Claude's artifacts)
+- [x] **Conversation branching visualizer** — Tree view of branches instead of a list. Power users use branching heavily.
+- [x] **Encrypted memory vault** — Password-protect the vault. Critical for lawyers/doctors.
 - [ ] **Keyboard-first mode** — Everything accessible without mouse. j/k navigation, fuzzy search, vim-style.
 
 ---
@@ -234,15 +234,15 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 *These unlock new customer segments.*
 
 #### Developer Tools
-- [ ] **VS Code extension** — Highest-leverage distribution move. 75M VS Code users, no cloud, no Copilot privacy concerns. Talks to Nexus at localhost:1234.
-- [ ] **CLI tool** — `nexus "explain this error"` from terminal. Pipes stdin, outputs to stdout. Developers wire it into everything.
+- [x] **VS Code extension** — Highest-leverage distribution move. 75M VS Code users, no cloud, no Copilot privacy concerns. Talks to Nexus at localhost:1234.
+- [x] **CLI tool** — `nexus "explain this error"` from terminal. Pipes stdin, outputs to stdout. Developers wire it into everything.
 - [ ] **Plugin system** — User-installable plugins (custom tools, UI panels, model adapters). Builds a community and ecosystem.
-- [ ] **Custom function calling** — Define your own tools in JSON that the model can call. Bridges local AI with local scripts.
+- [x] **Custom function calling** — Define your own tools in JSON that the model can call. Bridges local AI with local scripts.
 
 #### Model Management
-- [ ] **In-app model marketplace** — Browse HuggingFace models by category (coding, writing, reasoning), one-click download, community ratings
-- [ ] **Auto model selection** — Nexus picks the best loaded model for the task type (fast model for simple tasks, large for complex)
-- [ ] **LoRA fine-tuning UI** — Train on your own documents/style. The "make it sound like me" killer feature.
+- [x] **In-app model marketplace** — Browse HuggingFace models by category (coding, writing, reasoning), one-click download, community ratings
+- [x] **Auto model selection** — Nexus picks the best loaded model for the task type (fast model for simple tasks, large for complex)
+- [x] **LoRA fine-tuning UI** — Train on your own documents/style. The "make it sound like me" killer feature.
 
 ---
 
@@ -251,7 +251,7 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 
 - [ ] **macOS port** — Already on roadmap. 20% of target users. Requires Metal GPU backend.
 - [ ] **Linux port** — Developer community, easy lift from Windows codebase.
-- [ ] **Local web UI** — Access Nexus from any browser on the same network. Phone, tablet, second monitor.
+- [x] **Local web UI** — Access Nexus from any browser on the same network. Phone, tablet, second monitor.
 - [ ] **Self-hosted team server** — One person runs Nexus on a home server, whole team uses it. No cloud, same privacy guarantee.
 
 ---
@@ -260,14 +260,14 @@ Local models can't beat cloud AI on raw intelligence. Nexus wins on **context** 
 *These turn Nexus into a company.*
 
 #### Teams
-- [ ] **Shared vault + model configs** — Team admin pushes settings, models, persona to all members
+- [x] **Shared vault + model configs** — Team admin pushes settings, models, persona to all members
 - [ ] **Audit log** — Every interaction logged locally. Compliance requirement for finance/legal/healthcare.
 - [ ] **SSO / Active Directory** — IT can manage Nexus like any enterprise app.
 - [ ] **Role-based access** — Admin controls which models/features each user sees.
 
 #### Advanced AI
-- [ ] **Autonomous agents** — Multi-step tasks with tool use: "research this topic, write a report, save it as PDF"
-- [ ] **Active window context** — Nexus knows what app you have open and offers relevant help without you asking
+- [x] **Autonomous agents** — Multi-step tasks with tool use: "research this topic, write a report, save it as PDF"
+- [x] **Active window context** — Nexus knows what app you have open and offers relevant help without you asking
 - [ ] **Email + calendar integration** — Read your Outlook/Gmail inbox, draft replies, prep for meetings
 - [ ] **Computer use** — Full PC control via AI for automation
 
