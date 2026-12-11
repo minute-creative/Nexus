@@ -367,6 +367,25 @@ class SettingsDialog(QDialog):
         info.setStyleSheet("color: #71717a; font-size: 12px;")
         layout.addWidget(info)
 
+        # ── Web UI (browser access) ──────────────────────────────────────────
+        web_grp = QGroupBox("Local Web UI")
+        wl = QVBoxLayout(web_grp)
+
+        self.web_lan_enabled = QCheckBox("Allow access from other devices on my network (LAN)")
+        self.web_lan_enabled.setChecked(self._sm.get("web_ui.lan_enabled", False))
+        wl.addWidget(self.web_lan_enabled)
+
+        web_note = QLabel(
+            "Off: the web UI is reachable only from this computer (safest).\n"
+            "On: phones/tablets on the same Wi-Fi can connect — they must enter the "
+            "API key above as an access token. The web UI never opens to the public "
+            "internet; for remote use, put your devices on a private VPN like Tailscale."
+        )
+        web_note.setWordWrap(True)
+        web_note.setStyleSheet("color: #71717a; font-size: 12px;")
+        wl.addWidget(web_note)
+        layout.addWidget(web_grp)
+
         btn_save = QPushButton("Save & Restart Server")
         btn_save.setProperty("class", "primary")
         btn_save.clicked.connect(self._save_api)
@@ -381,6 +400,7 @@ class SettingsDialog(QDialog):
         self._sm.set("api_server.enabled", enabled)
         self._sm.set("api_server.port", port)
         self._sm.set("api_server.api_key", self.api_key_edit.text())
+        self._sm.set("web_ui.lan_enabled", self.web_lan_enabled.isChecked())
         self.api_server_toggled.emit(enabled, port)
 
     def _build_mcp_tab(self):

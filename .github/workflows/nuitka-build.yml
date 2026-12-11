@@ -1,0 +1,112 @@
+name: Nuitka Build (hardened)
+
+# Compiles Nexus to native code with Nuitka (Python -> C -> machine code), which
+# removes the easily-decompilable bytecode that PyInstaller ships. This raises the
+# cost of reverse engineering substantially. It does NOT make the code impossible
+# to reverse — no Python packaging can — but there is no .pyc to extract and
+# decompile the way there is with the PyInstaller builds.
+#
+# Additive: the PyInstaller ci.yml / build.yml pipelines are untouched. This runs
+# only on manual dispatch and on nuitka-* tags, so it does not slow normal CI.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['nuitka-*']
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-nuitka:
+    name: Windows Nuitka Build (${{ matrix.variant }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: CPU
+            exe_name: Nexus-CPU
+            llama_install: "pip install llama-cpp-python --no-cache-dir"
+          - variant: Vulkan
+            exe_name: Nexus-Vulkan
+            llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan"
+          - variant: CUDA
+            exe_name: Nexus-CUDA
+            llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install core dependencies
+        run: pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright huggingface-hub cryptography nuitka
+        shell: cmd
+
+      - name: Install llama-cpp-python (${{ matrix.variant }})
+        run: ${{ matrix.llama_install }}
+        shell: cmd
+        continue-on-error: true
+
+      - name: Install audio / transcription dependencies
+        run: pip install faster-whisper sounddevice soundfile
+        shell: cmd
+        continue-on-error: true
+
+      - name: Compile with Nuitka
+        # --enable-plugin=pyside6 is required for Qt.
+        # --include-package pulls in our own code plus packages whose imports are
+        #   done lazily at runtime (Nuitka's static analysis would otherwise miss
+        #   them): uvicorn/fastapi internals, llama_cpp, huggingface_hub, whisper.
+        # --include-package-data=llama_cpp bundles its compiled .dll/.pyd + libs.
+        # --windows-console-mode=disable makes it a windowed GUI app (no console).
+        # --assume-yes-for-downloads lets Nuitka fetch its C toolchain unattended.
+        run: >
+          python -m nuitka
+          --standalone
+          --onefile
+          --assume-yes-for-downloads
+          --enable-plugin=pyside6
+          --windows-console-mode=disable
+          --output-filename=${{ matrix.exe_name }}.exe
+          --include-package=backend
+          --include-package=ui
+          --include-package=config
+          --include-package=uvicorn
+          --include-package=fastapi
+          --include-package=starlette
+          --include-package=anyio
+          --include-package=huggingface_hub
+          --include-package=llama_cpp
+          --include-package-data=llama_cpp
+          --include-package=faster_whisper
+          --include-package=ctranslate2
+          --include-package=sounddevice
+          --include-package=soundfile
+          --include-package=cryptography
+          --nofollow-import-to=pytest
+          --nofollow-import-to=*.tests
+          --output-dir=dist
+          main.py
+        shell: cmd
+
+      - name: Verify exe exists
+        run: |
+          if exist dist\${{ matrix.exe_name }}.exe (
+            echo NUITKA BUILD SUCCESS - ${{ matrix.variant }}
+            dir dist\${{ matrix.exe_name }}.exe
+          ) else (
+            echo NUITKA BUILD FAILED - exe not found
+            exit /b 1
+          )
+        shell: cmd
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.exe_name }}-nuitka
+          path: dist/${{ matrix.exe_name }}.exe
+          retention-days: 30
