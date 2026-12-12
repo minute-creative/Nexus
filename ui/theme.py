@@ -191,7 +191,21 @@ QWidget[class="topbar"] {{
 }}
 QWidget[class="composer"] {{
     background-color: {c['bg_primary']};
-    border-top: 1px solid {c['border']};
+    border-top: 1px solid {c['border_subtle']};
+}}
+QFrame[class="composer-card"] {{
+    background-color: {c['bg_input']};
+    border: 1px solid {c['border_strong']};
+    border-radius: 14px;
+}}
+QPlainTextEdit[class="composer-input"] {{
+    background-color: transparent;
+    border: none;
+    padding: 2px 4px;
+    color: {c['text_primary']};
+}}
+QPlainTextEdit[class="composer-input"]:focus {{
+    border: none;
 }}
 QWidget[class="search-strip"] {{
     background-color: {c['bg_input']};
@@ -234,15 +248,18 @@ QFrame[class="banner-warn"], QLabel[class="banner-warn"] {{
     border-bottom: 1px solid {c['banner_warn_border']};
     font-size: {sm_px}px;
 }}
+QFrame[class="turn-row"] {{
+    background-color: transparent;
+    border: none;
+}}
 QFrame[class="bubble-user"] {{
     background-color: {c['bg_bubble_user']};
     border: 1px solid {c['border_strong']};
     border-radius: 14px;
 }}
 QFrame[class="bubble-ai"] {{
-    background-color: {c['bg_bubble_ai']};
-    border: 1px solid {c['border']};
-    border-radius: 14px;
+    background-color: transparent;
+    border: none;
 }}
 
 /* Scrollbars */
@@ -340,8 +357,8 @@ QPushButton[class="nav-item"] {{
     background-color: transparent;
     border: 1px solid transparent;
     color: {c['text_secondary']};
-    border-radius: 7px;
-    padding: 6px 10px;
+    border-radius: 8px;
+    padding: 6px 8px;
     text-align: left;
     font-size: {md_px}px;
     font-weight: 500;
@@ -373,12 +390,12 @@ QPushButton[class="chip"]:hover {{
     color: {c['text_primary']};
 }}
 QPushButton[class="card-btn"] {{
-    background-color: {c['bg_input']};
+    background-color: {c['bg_secondary']};
     border: 1px solid {c['border']};
-    border-radius: 10px;
+    border-radius: 12px;
     color: {c['text_primary']};
     font-size: {md_px}px;
-    padding: 12px;
+    padding: 14px 16px;
     text-align: left;
 }}
 QPushButton[class="card-btn"]:hover {{

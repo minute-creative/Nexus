@@ -135,7 +135,7 @@ class Sidebar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(268)
+        self.setFixedWidth(286)
         self._conversations = []
         self._simple_mode = True
         self._setup_ui()
@@ -170,7 +170,7 @@ class Sidebar(QWidget):
 
         self._btn_new_chat = QPushButton("+ New Chat")
         self._btn_new_chat.setProperty("class", "primary")
-        self._btn_new_chat.setFixedHeight(34)
+        self._btn_new_chat.setFixedHeight(36)
         self._btn_new_chat.setToolTip("Start a new conversation (Ctrl+N)")
         self._btn_new_chat.setAccessibleName("Start a new conversation")
         self._btn_new_chat.setCursor(Qt.PointingHandCursor)

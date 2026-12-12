@@ -4,7 +4,7 @@ import secrets
 import uuid
 from pathlib import Path
 
-SETTINGS_VERSION = 2  # increment when DEFAULT_SETTINGS shape changes incompatibly
+SETTINGS_VERSION = 3  # increment when DEFAULT_SETTINGS shape changes incompatibly
 
 DEFAULT_SETTINGS = {
     "appearance": {
@@ -164,10 +164,18 @@ class SettingsManager:
         stored_version = self._settings.get("_version", 1)
         if stored_version == SETTINGS_VERSION:
             return
-        # v1 → v2: ensure api_server sub-dict exists (added in v2)
+        # v1 -> v2: ensure api_server sub-dict exists (added in v2)
         if stored_version < 2:
             if "api_server" not in self._settings:
                 self._settings["api_server"] = dict(DEFAULT_SETTINGS["api_server"])
+        # v2 -> v3: upgrade untouched default Nexus blue accent to Obsidian Violet
+        if stored_version < 3:
+            app_cfg = self._settings.setdefault("appearance", {})
+            if str(app_cfg.get("accent", "")).lower() in ("", "#2563eb"):
+                app_cfg["accent"] = "#8B5CF6"
+            prompt = str(self._settings.get("default_system_prompt", ""))
+            if prompt.startswith("You are Nexus,"):
+                self._settings["default_system_prompt"] = prompt.replace("You are Nexus,", "You are MiniKeep.ai,", 1)
         self._settings["_version"] = SETTINGS_VERSION
         self.save()
 
