@@ -176,11 +176,31 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
         result.explanation.append(f"GPU: {gpu.name} (VRAM unknown, using CPU)")
         return result
 
-    # Use live free VRAM so other running apps reduce our budget correctly
-    gpu_vram = _get_free_vram_mb(gpu_vram_total, hw.recommended_gpu_index)
-    result.explanation.append(
-        f"GPU: {gpu.name} ({gpu_vram} MB free / {gpu_vram_total} MB total VRAM)"
-    )
+    # Budget for GPU allocations (weights + KV + compute buffers).
+    if gpu.is_integrated:
+        # Unified memory: the GPU's "VRAM" is a slice of the SAME system RAM, not a
+        # separate pool (Apple Silicon, AMD APUs, Intel iGPU/Arc integrated).
+        # Budgeting against the nominal slice while the context path separately
+        # budgets against system RAM double-counts the same bytes and can
+        # over-commit the shared pool -> allocation failure or swapping. Budget
+        # against ACTUAL free system RAM (one pool), capped by the nominal slice
+        # the driver exposes. Hold back the same 2 GB reserve the context path uses.
+        shared_reserve = 2048
+        shared_free = max(0, ram_mb - shared_reserve)
+        gpu_vram = min(gpu_vram_total, shared_free)
+        result.explanation.append(
+            f"GPU: {gpu.name} INTEGRATED (unified memory) — budget {gpu_vram} MB "
+            f"= min({gpu_vram_total} MB slice, {shared_free} MB free RAM after "
+            f"{shared_reserve} MB reserve); shares one pool with the CPU, "
+            f"not a separate VRAM pool"
+        )
+    else:
+        # Discrete GPU: VRAM is its own pool. Use live free VRAM so other running
+        # apps reduce our budget correctly.
+        gpu_vram = _get_free_vram_mb(gpu_vram_total, hw.recommended_gpu_index)
+        result.explanation.append(
+            f"GPU: {gpu.name} ({gpu_vram} MB free / {gpu_vram_total} MB total VRAM)"
+        )
 
     if file_size_mb <= 0:
         # No model loaded yet — estimate a reasonable default
