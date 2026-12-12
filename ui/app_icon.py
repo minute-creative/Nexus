@@ -1,127 +1,124 @@
-"""Generate the Nexus app icon programmatically using QPainter.
-
-Produces a hexagonal gradient icon at any size. Also generates
-a multi-resolution .ico file for the Windows exe build.
-"""
-import math
+"""Programmatic G4 Capsule mark icon for MiniKeep.ai (window, taskbar, tray, .ico)."""
 from pathlib import Path
+import struct
 
-from PySide6.QtCore import Qt, QPointF, QRectF
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import (
-    QIcon, QPixmap, QPainter, QColor, QLinearGradient,
-    QPainterPath, QFont, QPen, QRadialGradient, QImage,
+    QColor,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
 )
 
 
-def _draw_icon(size: int, accent: str = "#2563eb") -> QPixmap:
+def _draw_icon(size: int = 64, accent: str = "#8B5CF6") -> QPixmap:
+    """Render the MiniKeep.ai G4 Capsule mark at the requested square pixel size."""
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
+
     p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
-    cx, cy = size / 2, size / 2
-    r = size * 0.44
+    s = size / 64.0
 
-    # Hexagon path
-    hex_path = QPainterPath()
-    for i in range(6):
-        angle = math.radians(60 * i - 30)
-        x = cx + r * math.cos(angle)
-        y = cy + r * math.sin(angle)
-        if i == 0:
-            hex_path.moveTo(x, y)
-        else:
-            hex_path.lineTo(x, y)
-    hex_path.closeSubpath()
+    # Squircle background gradient (#171D35 -> #080910)
+    bg_grad = QLinearGradient(0.0, 0.0, float(size), float(size))
+    bg_grad.setColorAt(0.0, QColor("#171D35"))
+    bg_grad.setColorAt(1.0, QColor("#080910"))
 
-    # Background gradient fill
-    grad = QLinearGradient(0, 0, size, size)
-    grad.setColorAt(0.0, QColor(accent))
-    grad.setColorAt(1.0, QColor("#7c3aed"))
-    p.setBrush(grad)
+    inset = 0.7 * s
+    bg_rect = QRectF(inset, inset, size - 2.0 * inset, size - 2.0 * inset)
+    border_pen = QPen(QColor(167, 139, 250, 82), max(1.0, 1.4 * s))
+    p.setPen(border_pen)
+    p.setBrush(bg_grad)
+    p.drawRoundedRect(bg_rect, 16.0 * s, 16.0 * s)
+
+    stroke_w = max(1.5, 5.2 * s)
+
+    # Left white vault bracket
+    left_path = QPainterPath()
+    left_path.moveTo(32.0 * s, 15.0 * s)
+    left_path.lineTo(24.0 * s, 15.0 * s)
+    left_path.cubicTo(19.0 * s, 15.0 * s, 15.0 * s, 19.0 * s, 15.0 * s, 24.0 * s)
+    left_path.lineTo(15.0 * s, 40.0 * s)
+    left_path.cubicTo(15.0 * s, 45.0 * s, 19.0 * s, 49.0 * s, 24.0 * s, 49.0 * s)
+    left_path.lineTo(32.0 * s, 49.0 * s)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor("#FFFFFF"), stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawPath(left_path)
+
+    # Right translucent indigo vault bracket
+    right_path = QPainterPath()
+    right_path.moveTo(32.0 * s, 15.0 * s)
+    right_path.lineTo(40.0 * s, 15.0 * s)
+    right_path.cubicTo(45.0 * s, 15.0 * s, 49.0 * s, 19.0 * s, 49.0 * s, 24.0 * s)
+    right_path.lineTo(49.0 * s, 40.0 * s)
+    right_path.cubicTo(49.0 * s, 45.0 * s, 45.0 * s, 49.0 * s, 40.0 * s, 49.0 * s)
+    right_path.lineTo(32.0 * s, 49.0 * s)
+    p.setPen(QPen(QColor(129, 140, 248, 122), stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawPath(right_path)
+
+    # Center electric capsule core (#67E8F9 -> #F0ABFC)
+    core_grad = QLinearGradient(QPointF(0.0, 23.0 * s), QPointF(0.0, 41.0 * s))
+    core_grad.setColorAt(0.0, QColor("#67E8F9"))
+    core_grad.setColorAt(1.0, QColor("#F0ABFC"))
     p.setPen(Qt.NoPen)
-    p.drawPath(hex_path)
-
-    # Inner glow
-    glow = QRadialGradient(cx, cy * 0.75, r * 0.6)
-    glow.setColorAt(0.0, QColor(255, 255, 255, 50))
-    glow.setColorAt(1.0, QColor(255, 255, 255, 0))
-    p.setBrush(glow)
-    p.drawPath(hex_path)
-
-    # "N" letter
-    letter_size = int(size * 0.42)
-    font = QFont("Segoe UI", letter_size)
-    font.setWeight(QFont.Bold)
-    p.setFont(font)
-    p.setPen(QPen(QColor(255, 255, 255, 240)))
-    p.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, "N")
+    p.setBrush(core_grad)
+    p.drawRoundedRect(
+        QRectF(28.5 * s, 23.0 * s, 7.0 * s, 18.0 * s),
+        3.5 * s,
+        3.5 * s,
+    )
 
     p.end()
     return pix
 
 
-def create_icon(accent: str = "#2563eb") -> QIcon:
+def create_pixmap(size: int = 64, accent: str = "#8B5CF6") -> QPixmap:
+    """Return a single square QPixmap of the G4 Capsule mark."""
+    return _draw_icon(size, accent)
+
+
+def create_icon(accent: str = "#8B5CF6") -> QIcon:
+    """Return a multi-resolution QIcon for window titlebars, taskbar, and tray."""
     icon = QIcon()
     for sz in (16, 24, 32, 48, 64, 128, 256):
         icon.addPixmap(_draw_icon(sz, accent))
     return icon
 
 
-def generate_ico(output_path: str, accent: str = "#2563eb"):
-    """Generate a Windows .ico file with multiple resolutions."""
+def _pixmap_to_png_bytes(pix: QPixmap) -> bytes:
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    pix.save(buf, "PNG")
+    data = bytes(buf.data())
+    buf.close()
+    return data
+
+
+def generate_ico(output_path: str | Path, accent: str = "#8B5CF6") -> str:
+    """Write a multi-resolution Windows .ico (PNG frames) to output_path."""
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    sizes = (16, 24, 32, 48, 64, 128, 256)
+    frames = [(sz, _pixmap_to_png_bytes(_draw_icon(sz, accent))) for sz in sizes]
 
-    sizes = [16, 24, 32, 48, 64, 128, 256]
-    images = []
-    for sz in sizes:
-        pix = _draw_icon(sz, accent)
-        images.append(pix.toImage().convertToFormat(QImage.Format_ARGB32))
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
+    entries = []
+    payloads = []
+    for sz, png_bytes in frames:
+        w = 0 if sz >= 256 else sz
+        h = 0 if sz >= 256 else sz
+        entries.append(
+            struct.pack("<BBBBHHII", w, h, 0, 0, 1, 32, len(png_bytes), offset)
+        )
+        payloads.append(png_bytes)
+        offset += len(png_bytes)
 
-    # Write ICO format manually
-    num = len(images)
-    header = bytearray(6)
-    header[2] = 1  # ICO type
-    header[4] = num & 0xFF
-    header[5] = (num >> 8) & 0xFF
-
-    entries = bytearray()
-    data_blocks = []
-    offset = 6 + 16 * num
-
-    for img in images:
-        w, h = img.width(), img.height()
-        # Convert to PNG bytes
-        from PySide6.QtCore import QBuffer, QIODevice
-        buf = QBuffer()
-        buf.open(QIODevice.WriteOnly)
-        img.save(buf, "PNG")
-        png_bytes = bytes(buf.data())
-        buf.close()
-
-        entry = bytearray(16)
-        entry[0] = w if w < 256 else 0
-        entry[1] = h if h < 256 else 0
-        entry[4] = 1  # color planes
-        entry[6] = 32  # bits per pixel
-        # data size
-        ds = len(png_bytes)
-        entry[8] = ds & 0xFF
-        entry[9] = (ds >> 8) & 0xFF
-        entry[10] = (ds >> 16) & 0xFF
-        entry[11] = (ds >> 24) & 0xFF
-        # offset
-        entry[12] = offset & 0xFF
-        entry[13] = (offset >> 8) & 0xFF
-        entry[14] = (offset >> 16) & 0xFF
-        entry[15] = (offset >> 24) & 0xFF
-        entries.extend(entry)
-        data_blocks.append(png_bytes)
-        offset += ds
-
-    with open(out, "wb") as f:
-        f.write(header)
-        f.write(entries)
-        for block in data_blocks:
-            f.write(block)
+    out.write_bytes(header + b"".join(entries) + b"".join(payloads))
+    return str(out)

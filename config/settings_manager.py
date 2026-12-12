@@ -8,7 +8,7 @@ SETTINGS_VERSION = 2  # increment when DEFAULT_SETTINGS shape changes incompatib
 
 DEFAULT_SETTINGS = {
     "appearance": {
-        "accent": "#2563eb",
+        "accent": "#8B5CF6",
         "font_size": 14,
         "theme": "dark",    # "dark" | "light" | "system"
     },
@@ -39,7 +39,7 @@ DEFAULT_SETTINGS = {
     "prompt_templates": [],
     "workspaces": [],
     "default_system_prompt": (
-        "You are Nexus, a private AI assistant that runs entirely on the user's own "
+        "You are MiniKeep.ai, a private AI assistant that runs entirely on the user's own "
         "computer, fully offline. Be helpful, direct, and honest. If you do not know "
         "something, say so. You have no internet access unless a tool explicitly provides it."
     ),

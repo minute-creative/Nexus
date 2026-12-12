@@ -18,12 +18,12 @@ CURRENT_BUILD = "v0.3"
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Nexus")
-    app.setOrganizationName("Nexus")
-    app.setApplicationDisplayName("Nexus")
+    app.setApplicationName("MiniKeep.ai")
+    app.setOrganizationName("MiniKeep")
+    app.setApplicationDisplayName("MiniKeep.ai")
 
     # App icon (shown in taskbar, title bar, alt-tab)
-    accent = "#2563eb"
+    accent = "#8B5CF6"
     icon = create_icon(accent)
     app.setWindowIcon(icon)
 
@@ -35,7 +35,7 @@ def main():
     mcp_manager = MCPManager()
     project_manager = ProjectManager(settings.base_dir)
 
-    accent = settings.get("appearance.accent", "#2563eb")
+    accent = settings.get("appearance.accent", "#8B5CF6")
     theme_mode = settings.get("appearance.theme", "dark")
     font_size = settings.get("appearance.font_size", 14)
     app.setStyleSheet(app_stylesheet(theme_mode, accent, font_size))

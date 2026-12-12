@@ -98,7 +98,7 @@ class MainWindow(QMainWindow):
         self._audit_log = AuditLog(Path.home() / ".nexus" / "audit.jsonl")
         self._computer_use_worker = None
 
-        self.setWindowTitle("Nexus")
+        self.setWindowTitle("MiniKeep.ai")
         self.setMinimumSize(760, 560)
         self.setAcceptDrops(True)
         self._apply_theme()
@@ -225,7 +225,7 @@ class MainWindow(QMainWindow):
         """Inject a welcome message from Nexus explaining what it can do."""
         self._new_chat()
         welcome = (
-            "Hi! I'm Nexus \u2014 your private, offline AI assistant.\n\n"
+            "Hi! I'm MiniKeep.ai \u2014 your private, offline AI workstation.\n\n"
             "Everything runs locally on your device. No data leaves your machine, ever.\n\n"
             "Here's what I can do:\n"
             "\u2022 **Answer questions** \u2014 just type anything\n"
@@ -253,7 +253,7 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, _val=None):
         from PySide6.QtWidgets import QApplication
 
-        accent = self._sm.get("appearance.accent", "#2563eb")
+        accent = self._sm.get("appearance.accent", "#8B5CF6")
         theme = self._sm.get("appearance.theme", "dark")
         font_size = self._sm.get("appearance.font_size", 14)
         if not isinstance(font_size, int) or isinstance(font_size, bool):
@@ -1487,7 +1487,7 @@ class MainWindow(QMainWindow):
     def _open_batch_tab(self):
         from PySide6.QtCore import Qt as _Qt
         panel = BatchPanel(self._mm, parent=self)
-        panel.setWindowTitle("Batch Processor — Nexus")
+        panel.setWindowTitle("Batch Processor — MiniKeep.ai")
         panel.setMinimumSize(700, 600)
         panel.setAttribute(_Qt.WA_DeleteOnClose)
         panel.show()
@@ -1497,7 +1497,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import Qt as _Qt
         panel = SchedulerPanel(self._task_scheduler, parent=self)
         panel.run_now_requested.connect(lambda p: (self._new_chat(), self.chat.send_message(p)))
-        panel.setWindowTitle("Scheduled Tasks — Nexus")
+        panel.setWindowTitle("Scheduled Tasks — MiniKeep.ai")
         panel.setMinimumSize(600, 500)
         panel.setAttribute(_Qt.WA_DeleteOnClose)
         panel.show()
@@ -1507,7 +1507,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import Qt as _Qt
         panel = FinetunePanel(self._mm, self._cm, parent=self, settings_manager=self._sm)
         panel.adapter_registered.connect(lambda _entry: self._sync_picker_models())
-        panel.setWindowTitle("LoRA Fine-tuning — Nexus")
+        panel.setWindowTitle("LoRA Fine-tuning — MiniKeep.ai")
         panel.setMinimumSize(680, 600)
         panel.setAttribute(_Qt.WA_DeleteOnClose)
         panel.show()
@@ -1571,7 +1571,7 @@ class MainWindow(QMainWindow):
         if conv is None:
             QMessageBox.information(self, "Branch Tree", "No active conversation.")
             return
-        accent = self._sm.get("appearance.accent", "#2563eb")
+        accent = self._sm.get("appearance.accent", "#8B5CF6")
         theme = self._sm.get("appearance.theme", "dark")
         if theme == "system":
             theme = get_system_theme()
@@ -1698,7 +1698,7 @@ class MainWindow(QMainWindow):
             return
         self._last_proactive_app = app_name
         from backend.win_notifications import send_toast
-        send_toast("Nexus", f"Working in {app_name}? Press Alt+Space for quick AI help.")
+        send_toast("MiniKeep.ai", f"Working in {app_name}? Press Alt+Space for quick AI help.")
 
     def _open_computer_use(self):
         from PySide6.QtWidgets import (
@@ -1787,7 +1787,7 @@ class MainWindow(QMainWindow):
             self.hide()
             from PySide6.QtWidgets import QSystemTrayIcon
             self._tray.showMessage(
-                "Nexus", "Running in background. Click the tray icon to reopen.",
+                "MiniKeep.ai", "Running in background. Click the tray icon to reopen.",
                 QSystemTrayIcon.Information, 2000)
         else:
             self._save_current()

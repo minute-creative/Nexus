@@ -710,12 +710,12 @@ class TestTheme:
     def test_light_uses_light_background(self):
         from ui.theme import stylesheet_light
         s = stylesheet_light()
-        assert "#fafafa" in s or "fafafa" in s.lower()
+        assert "#f5f6fa" in s.lower()
 
     def test_dark_uses_dark_background(self):
         from ui.theme import stylesheet
         s = stylesheet()
-        assert "0d0d0f" in s.lower()
+        assert "0b0b10" in s.lower()
 
     def test_accent_applied_to_light(self):
         from ui.theme import stylesheet_light

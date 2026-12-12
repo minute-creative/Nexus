@@ -16,7 +16,7 @@ class CrashDialog(QDialog):
 
     def __init__(self, report: dict, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Nexus crashed last time")
+        self.setWindowTitle("MiniKeep.ai crashed last time")
         self.setMinimumWidth(520)
         self._setup_ui(report)
 
@@ -24,7 +24,7 @@ class CrashDialog(QDialog):
         layout = QVBoxLayout(self)
 
         layout.addWidget(QLabel(
-            "Nexus quit unexpectedly last time. The error details are shown below.\n"
+            "MiniKeep.ai quit unexpectedly last time. The error details are shown below.\n"
             "You can dismiss this — it won't affect your conversations or memory."
         ))
 

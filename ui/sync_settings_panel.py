@@ -172,7 +172,7 @@ class SyncSettingsPanel(QWidget):
         if ok:
             QMessageBox.information(
                 self, "Cloud Sync",
-                "Cloud sync enabled!\n\nNexus data will now sync via your cloud folder."
+                "Cloud sync enabled!\n\nMiniKeep.ai data will now sync via your cloud folder."
             )
         else:
             QMessageBox.critical(

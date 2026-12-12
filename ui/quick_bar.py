@@ -68,7 +68,7 @@ class QuickBar(QFrame):
         self._search_icon.setProperty("class", "muted")
         self._search_icon.setFixedWidth(18)
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Ask Nexus anything...")
+        self._input.setPlaceholderText("Ask MiniKeep.ai anything...")
         self._input.setObjectName("quickbar_input")
         input_row.addWidget(self._search_icon)
         input_row.addWidget(self._input)

@@ -39,11 +39,6 @@ class PluginMarketplace(QWidget):
         ))
 
         self._list = QListWidget()
-        self._list.setStyleSheet(
-            "QListWidget { background: #18181b; border: 1px solid #3f3f46; border-radius: 6px; }"
-            "QListWidget::item { padding: 10px; border-bottom: 1px solid #27272a; color: #f4f4f5; }"
-            "QListWidget::item:selected { background: #2563eb; }"
-        )
         self._list.currentRowChanged.connect(self._on_selection_changed)
         layout.addWidget(self._list, 1)
 

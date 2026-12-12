@@ -526,7 +526,7 @@ class MessageBubble(QFrame):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(6)
-        role_label = QLabel("You" if self.role == "user" else "Nexus")
+        role_label = QLabel("You" if self.role == "user" else "MiniKeep.ai")
         role_label.setProperty("class", "role-user" if self.role == "user" else "role-ai")
         hdr.addWidget(role_label)
         hdr.addStretch()
@@ -856,9 +856,17 @@ class WelcomeScreen(QWidget):
 
         layout.addStretch(2)
 
-        title = QLabel("Nexus")
+        from ui.app_icon import create_pixmap
+        logo = QLabel()
+        logo.setPixmap(create_pixmap(56))
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setStyleSheet("background: transparent;")
+        layout.addWidget(logo)
+
+        title = QLabel("MiniKeep<span style='color:#8B5CF6;'>.ai</span>")
+        title.setTextFormat(Qt.RichText)
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size: 32px; font-weight: 700; background: transparent;")
+        title.setStyleSheet("font-size: 32px; font-weight: 700; letter-spacing: -0.04em; background: transparent;")
         layout.addWidget(title)
 
         sub = QLabel("Your private AI assistant on Windows. Fast, offline, under your control.")
@@ -917,7 +925,7 @@ class ChatInput(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setPlaceholderText(
-            "Ask Nexus anything... (Enter to send, Shift+Enter for new line)\n"
+            "Message MiniKeep.ai... (Enter to send, Shift+Enter for new line)\n"
             "Drop an image or voice note here to attach"
         )
         self.setAccessibleName("Message composer")
@@ -1034,7 +1042,7 @@ class ChatWidget(QWidget):
         tbl.addWidget(self.title_label)
 
         self.branch_label = QLabel()
-        self.branch_label.setProperty("class", "chip")
+        self.branch_label.setProperty("class", "branch-pill")
         self.branch_label.setVisible(False)
         tbl.addWidget(self.branch_label)
 
@@ -1976,7 +1984,7 @@ class ChatWidget(QWidget):
         self._scroll_to_bottom()
 
         if should_notify():
-            send_toast("Nexus", full_text[:80].replace("\n", " "))
+            send_toast("MiniKeep.ai", full_text[:80].replace("\n", " "))
 
         if self._memory_vault and self._mm.is_loaded():
             self._extract_turn_counter += 1
@@ -2076,7 +2084,7 @@ class ChatWidget(QWidget):
             elif role == "user":
                 lines.append(f"## You\n{content}\n")
             elif role == "assistant":
-                lines.append(f"## Nexus\n{content}\n")
+                lines.append(f"## MiniKeep.ai\n{content}\n")
         Path(path).write_text("\n".join(lines), encoding="utf-8")
 
     def _show_slow_explainer(self):
@@ -2124,7 +2132,7 @@ class ChatWidget(QWidget):
                 elif role == "user":
                     html_lines.append(f"<h3>You</h3><p>{content}</p>")
                 elif role == "assistant":
-                    html_lines.append(f"<h3>Nexus</h3><p>{content}</p>")
+                    html_lines.append(f"<h3>MiniKeep.ai</h3><p>{content}</p>")
             doc.setHtml("".join(html_lines))
             doc.print_(printer)
         except ImportError:

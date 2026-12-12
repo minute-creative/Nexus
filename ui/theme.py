@@ -1,87 +1,104 @@
-"""Central design tokens and Qt stylesheets (Dark, Light, and Accent presets)."""
+"""Central design tokens and Qt stylesheets (Obsidian Dark, Light Mist, Accent presets)."""
 
 DARK = {
-    "bg_primary": "#0d0d0f",
-    "bg_secondary": "#111113",
-    "bg_sidebar": "#0a0a0c",
-    "bg_rail": "#08080a",
-    "bg_input": "#18181b",
-    "bg_popover": "#18181b",
-    "bg_bubble_user": "#1e1e24",
-    "bg_bubble_ai": "#111113",
-    "bg_hover": "#1a1a1f",
-    "bg_selected": "#1e1e28",
-    "bg_code": "#090b10",
-    "card_selected_bg": "#1a2540",
-    "text_primary": "#f4f4f5",
-    "text_secondary": "#b4b4bd",
-    "text_muted": "#8e8e9a",
-    "text_code": "#c3e88d",
-    "border": "#27272a",
-    "border_subtle": "#1f1f23",
-    "border_strong": "#3f3f46",
-    "accent": "#2563eb",
-    "accent_hover": "#3b82f6",
-    "accent_text": "#ffffff",
-    "role_user": "#60a5fa",
-    "role_ai": "#a78bfa",
-    "error": "#ef4444",
-    "success": "#22c55e",
-    "warning": "#f59e0b",
-    "info": "#60a5fa",
-    "banner_info_bg": "#1a1a2e",
-    "banner_info_fg": "#93c5fd",
-    "banner_info_border": "#2e3556",
-    "banner_warn_bg": "#1c1a0e",
-    "banner_warn_fg": "#fbbf24",
-    "banner_warn_border": "#78350f",
+    "bg_primary": "#0B0B10",
+    "bg_secondary": "#12131B",
+    "bg_sidebar": "#07070A",
+    "bg_rail": "#07070A",
+    "bg_input": "#101119",
+    "bg_popover": "#181A25",
+    "bg_bubble_user": "#15182B",
+    "bg_bubble_ai": "#12131B",
+    "bg_hover": "#181A25",
+    "bg_selected": "#1B1E2E",
+    "bg_code": "#07080D",
+    "card_selected_bg": "#171D35",
+    "text_primary": "#F3F4F8",
+    "text_secondary": "#9CA0B6",
+    "text_muted": "#5E6278",
+    "text_code": "#67E8F9",
+    "border": "#212332",
+    "border_subtle": "#191B28",
+    "border_strong": "#2F3349",
+    "accent": "#8B5CF6",
+    "accent_hover": "#A78BFA",
+    "accent_text": "#FFFFFF",
+    "cyan": "#22D3EE",
+    "orchid": "#EC4899",
+    "coral": "#F97316",
+    "think_bg": "#0D1A22",
+    "think_border": "#163A48",
+    "branch_bg": "#241122",
+    "branch_fg": "#F472B6",
+    "branch_border": "#5A1F47",
+    "role_user": "#818CF8",
+    "role_ai": "#C084FC",
+    "error": "#FB7185",
+    "success": "#34D399",
+    "warning": "#F97316",
+    "info": "#22D3EE",
+    "banner_info_bg": "#0D1E26",
+    "banner_info_fg": "#67E8F9",
+    "banner_info_border": "#164E63",
+    "banner_warn_bg": "#24140B",
+    "banner_warn_fg": "#FB923C",
+    "banner_warn_border": "#7C2D12",
 }
 
 LIGHT = {
-    "bg_primary": "#fafafa",
-    "bg_secondary": "#f4f4f5",
-    "bg_sidebar": "#f1f1f3",
-    "bg_rail": "#e8e8ec",
-    "bg_input": "#ffffff",
-    "bg_popover": "#ffffff",
-    "bg_bubble_user": "#e8eaf6",
-    "bg_bubble_ai": "#ffffff",
-    "bg_hover": "#ebebed",
-    "bg_selected": "#e4e4e7",
-    "bg_code": "#f1f5f9",
-    "card_selected_bg": "#eff6ff",
-    "text_primary": "#18181b",
-    "text_secondary": "#4b5563",
-    "text_muted": "#64748b",
-    "text_code": "#0f766e",
-    "border": "#d4d4d8",
-    "border_subtle": "#e4e4e7",
-    "border_strong": "#a1a1aa",
-    "accent": "#2563eb",
-    "accent_hover": "#1d4ed8",
-    "accent_text": "#ffffff",
-    "role_user": "#1d4ed8",
-    "role_ai": "#6d28d9",
-    "error": "#dc2626",
-    "success": "#16a34a",
-    "warning": "#b45309",
-    "info": "#1d4ed8",
-    "banner_info_bg": "#eff6ff",
-    "banner_info_fg": "#1e40af",
-    "banner_info_border": "#bfdbfe",
-    "banner_warn_bg": "#fffbeb",
-    "banner_warn_fg": "#92400e",
-    "banner_warn_border": "#fcd34d",
+    "bg_primary": "#F5F6FA",
+    "bg_secondary": "#FFFFFF",
+    "bg_sidebar": "#EAECF4",
+    "bg_rail": "#EAECF4",
+    "bg_input": "#FFFFFF",
+    "bg_popover": "#FFFFFF",
+    "bg_bubble_user": "#EEF0FF",
+    "bg_bubble_ai": "#FFFFFF",
+    "bg_hover": "#EAECF4",
+    "bg_selected": "#E2E5F3",
+    "bg_code": "#F1F5F9",
+    "card_selected_bg": "#EEF0FF",
+    "text_primary": "#0F172A",
+    "text_secondary": "#475569",
+    "text_muted": "#94A3B8",
+    "text_code": "#0284C7",
+    "border": "#DCE0EC",
+    "border_subtle": "#E6E9F2",
+    "border_strong": "#C5CBE0",
+    "accent": "#6D28D9",
+    "accent_hover": "#7C3AED",
+    "accent_text": "#FFFFFF",
+    "cyan": "#0284C7",
+    "orchid": "#C026D3",
+    "coral": "#EA580C",
+    "think_bg": "#F0F9FF",
+    "think_border": "#BAE6FD",
+    "branch_bg": "#FDF2F8",
+    "branch_fg": "#C026D3",
+    "branch_border": "#F5D0FE",
+    "role_user": "#4F46E5",
+    "role_ai": "#6D28D9",
+    "error": "#E11D48",
+    "success": "#059669",
+    "warning": "#EA580C",
+    "info": "#0284C7",
+    "banner_info_bg": "#E0F2FE",
+    "banner_info_fg": "#0369A1",
+    "banner_info_border": "#BAE6FD",
+    "banner_warn_bg": "#FFF7ED",
+    "banner_warn_fg": "#C2410C",
+    "banner_warn_border": "#FED7AA",
 }
 
 ACCENT_PRESETS = {
+    "Violet": "#8B5CF6",
     "Blue": "#2563eb",
+    "Orchid": "#EC4899",
+    "Cyan": "#22D3EE",
+    "Coral": "#F97316",
     "Purple": "#7c3aed",
-    "Pink": "#db2777",
-    "Red": "#dc2626",
-    "Amber": "#d97706",
-    "Green": "#16a34a",
-    "Cyan": "#0891b2",
+    "Green": "#10B981",
+    "Red": "#FB7185",
 }
 
 
@@ -114,11 +131,27 @@ def resolve_theme_mode(theme_mode: str = "dark") -> str:
     return "light" if theme_mode == "light" else "dark"
 
 
-def get_palette(theme_mode: str = "dark", accent: str = "#2563eb") -> dict:
+def get_palette(theme_mode: str = "dark", accent: str = "#8B5CF6") -> dict:
     resolved = resolve_theme_mode(theme_mode)
     c = (LIGHT if resolved == "light" else DARK).copy()
-    c["accent"] = accent or "#2563eb"
+    chosen = accent or c["accent"]
+    # Adapt default Obsidian Violet to higher-contrast Light Mist Violet on light backgrounds
+    if resolved == "light" and chosen.lower() == "#8b5cf6":
+        chosen = LIGHT["accent"]
+    c["accent"] = chosen
     c["accent_hover"] = _lighten(c["accent"], 0.15)
+    if c["accent"].lower() in ("#8b5cf6", "#6d28d9"):
+        c["cta_bg"] = (
+            "qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            "stop:0 #6366F1, stop:0.52 #8B5CF6, stop:1 #EC4899)"
+        )
+        c["cta_hover"] = (
+            "qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            "stop:0 #7074F5, stop:0.52 #9B6FF9, stop:1 #F062AA)"
+        )
+    else:
+        c["cta_bg"] = c["accent"]
+        c["cta_hover"] = c["accent_hover"]
     return c
 
 
@@ -203,13 +236,13 @@ QFrame[class="banner-warn"], QLabel[class="banner-warn"] {{
 }}
 QFrame[class="bubble-user"] {{
     background-color: {c['bg_bubble_user']};
-    border: 1px solid {c['border_subtle']};
-    border-radius: 10px;
+    border: 1px solid {c['border_strong']};
+    border-radius: 14px;
 }}
 QFrame[class="bubble-ai"] {{
     background-color: {c['bg_bubble_ai']};
-    border: 1px solid {c['border_subtle']};
-    border-radius: 10px;
+    border: 1px solid {c['border']};
+    border-radius: 14px;
 }}
 
 /* Scrollbars */
@@ -259,14 +292,14 @@ QPushButton:focus {{
     border: 1px solid {c['accent']};
 }}
 QPushButton[class="primary"] {{
-    background-color: {c['accent']};
+    background: {c['cta_bg']};
     color: {c['accent_text']};
-    border: 1px solid {c['accent']};
+    border: none;
+    border-radius: 8px;
     font-weight: 600;
 }}
 QPushButton[class="primary"]:hover {{
-    background-color: {c['accent_hover']};
-    border-color: {c['accent_hover']};
+    background: {c['cta_hover']};
 }}
 QPushButton[class="danger"] {{
     background-color: {c['error']};
@@ -394,11 +427,14 @@ QComboBox::drop-down {{
     width: 20px;
 }}
 QComboBox QAbstractItemView {{
-    background-color: {c['bg_secondary']};
+    background-color: {c['bg_popover']};
     color: {c['text_primary']};
     border: 1px solid {c['border_strong']};
-    selection-background-color: {c['accent']};
-    selection-color: {c['accent_text']};
+    border-radius: 8px;
+    padding: 4px;
+    outline: 0;
+    selection-background-color: {c['bg_selected']};
+    selection-color: {c['text_primary']};
 }}
 
 /* SpinBox */
@@ -441,6 +477,11 @@ QLabel[class="hero"] {{
     font-weight: 700;
     color: {c['text_primary']};
 }}
+QLabel[class="hero-ai"] {{
+    font-size: 32px;
+    font-weight: 700;
+    color: {c['accent']};
+}}
 QLabel[class="section-cap"] {{
     font-size: {sm_px}px;
     font-weight: 600;
@@ -478,6 +519,15 @@ QLabel[class="accent-badge"] {{
     padding: 2px 6px;
     font-size: {sm_px}px;
     font-weight: 700;
+}}
+QLabel[class="branch-pill"] {{
+    background-color: {c['branch_bg']};
+    color: {c['branch_fg']};
+    border: 1px solid {c['branch_border']};
+    border-radius: 10px;
+    padding: 2px 9px;
+    font-size: {sm_px}px;
+    font-weight: 600;
 }}
 
 /* Tabs */
@@ -654,13 +704,26 @@ QTextBrowser {{
     color: {c['text_primary']};
 }}
 QTextBrowser[class="think-box"] {{
-    background-color: {c['bg_secondary']};
-    border: 1px solid {c['border']};
-    border-radius: 6px;
+    background-color: {c['think_bg']};
+    border: 1px solid {c['think_border']};
+    border-left: 3px solid {c['cyan']};
+    border-radius: 8px;
     color: {c['text_secondary']};
     font-size: {sm_px}px;
-    padding: 8px;
+    padding: 10px;
     font-style: italic;
+}}
+QPushButton[class="think-toggle"] {{
+    background-color: transparent;
+    border: none;
+    color: {c['cyan']};
+    font-size: {sm_px}px;
+    font-weight: 600;
+    padding: 2px 4px;
+    text-align: left;
+}}
+QPushButton[class="think-toggle"]:hover {{
+    color: {c['text_primary']};
 }}
 
 /* ToolTip */
@@ -680,13 +743,13 @@ QFrame[frameShape="4"], QFrame[frameShape="5"] {{
 """
 
 
-def stylesheet(accent: str = "#2563eb", font_size: int = 14) -> str:
+def stylesheet(accent: str = "#8B5CF6", font_size: int = 14) -> str:
     return _build_qss(get_palette("dark", accent), font_size=font_size)
 
 
-def stylesheet_light(accent: str = "#2563eb", font_size: int = 14) -> str:
+def stylesheet_light(accent: str = "#6D28D9", font_size: int = 14) -> str:
     return _build_qss(get_palette("light", accent), font_size=font_size)
 
 
-def app_stylesheet(theme_mode: str = "dark", accent: str = "#2563eb", font_size: int = 14) -> str:
+def app_stylesheet(theme_mode: str = "dark", accent: str = "#8B5CF6", font_size: int = 14) -> str:
     return _build_qss(get_palette(theme_mode, accent), font_size=font_size)
