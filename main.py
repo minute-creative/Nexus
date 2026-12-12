@@ -11,7 +11,7 @@ from backend.project_system import ProjectManager
 from backend import api_server
 from ui.main_window import MainWindow
 from ui.app_icon import create_icon
-from ui.theme import stylesheet
+from ui.theme import app_stylesheet
 
 CURRENT_BUILD = "v0.3"
 
@@ -36,7 +36,9 @@ def main():
     project_manager = ProjectManager(settings.base_dir)
 
     accent = settings.get("appearance.accent", "#2563eb")
-    app.setStyleSheet(stylesheet(accent))
+    theme_mode = settings.get("appearance.theme", "dark")
+    font_size = settings.get("appearance.font_size", 14)
+    app.setStyleSheet(app_stylesheet(theme_mode, accent, font_size))
 
     # API server
     if settings.get("api_server.enabled", True):
