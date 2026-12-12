@@ -923,3 +923,51 @@ class TestTpsTracking:
         mcp = MagicMock()
         cw = ChatWidget(mm, cm, sm, mcp)
         assert not cw._slow_bar.isVisible()
+
+
+class TestWorkstreamUIExtensions:
+    def test_memory_panel_review_and_totals(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        from ui.memory_panel import MemoryPanel
+        v = MemoryVault(tmp_path)
+        v.remember("facts", "Fact A")
+        pid = v.add_pending("preferences", "Likes dark mode")
+        panel = MemoryPanel(v)
+        assert "Memories: 1" in panel._count_label.text()
+        assert not panel._review_group.isHidden()
+        panel._approve_pending(pid)
+        assert "Memories: 2" in panel._count_label.text()
+        assert panel._review_group.isHidden()
+
+    def test_chat_privacy_chip_and_slash_commands(self):
+        from ui.chat_widget import ChatWidget
+        from backend.context_manager import ContextManager
+        mm = MagicMock()
+        mm.is_loaded.return_value = False
+        mm.model_name.return_value = ""
+        mm.context_info.return_value = {"ratio": 0.0}
+        sm = MagicMock()
+        sm.all.return_value = {}
+        sm.get.return_value = None
+        cw = ChatWidget(mm, ContextManager(), sm, MagicMock())
+        cw.update_privacy_chip(False, 1234)
+        assert cw._privacy_chip.text() == "Local only"
+        cw.update_privacy_chip(True, 5678)
+        assert "5678" in cw._privacy_chip.text()
+        assert cw._handle_slash_command("/help")
+        assert cw._handle_slash_command("/files")
+
+    def test_canvas_library_and_quickbar_templates(self, tmp_path):
+        from backend.artifact_store import ArtifactStore
+        from backend.snippet_store import SnippetStore
+        from ui.canvas_panel import CanvasPanel
+        from ui.quick_bar import QuickBar
+        asto = ArtifactStore(tmp_path / "art")
+        ssto = SnippetStore(tmp_path / "snip")
+        asto.save("Title", "markdown", "Body")
+        cp = CanvasPanel(store=asto, snippet_store=ssto)
+        cp._lib_btn.setChecked(True)
+        assert cp._library_list.count() == 1
+        qb = QuickBar()
+        assert qb._list.count() >= 4
+        assert "Used 0 times" in qb._uses_lbl.text()

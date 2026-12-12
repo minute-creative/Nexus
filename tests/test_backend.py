@@ -2401,3 +2401,73 @@ class TestFinetuneManager:
         ok, missing = check_dependencies()
         assert isinstance(ok, bool)
         assert isinstance(missing, list)
+
+
+class TestMemoryPendingAndContext:
+    def test_pending_add_approve_reject_and_build_context(self, tmp_path):
+        from backend.memory_vault import MemoryVault
+        v = MemoryVault(tmp_path)
+        pid1 = v.add_pending("preferences", "Prefers concise replies", "conv1")
+        pid2 = v.add_pending("facts", "Works in Seattle", "conv2")
+        assert v.pending_count() == 2
+        assert v.add_pending("preferences", "Prefers concise replies") == pid1
+
+        assert v.approve(pid1)
+        assert v.reject(pid2)
+        assert v.pending_count() == 0
+
+        ctx = v.build_context()
+        assert "Prefers concise replies" in ctx
+        assert "Seattle" not in ctx
+
+
+class TestCompliance:
+    def test_enable_disable_and_report(self, tmp_path):
+        from backend import compliance
+        from backend.audit_log import AuditLog
+        store = {}
+        sm = MagicMock()
+        sm.get.side_effect = lambda k, d=None: store.get(k, d)
+        sm.set.side_effect = lambda k, v: store.__setitem__(k, v)
+
+        assert not compliance.is_enabled(sm)
+        compliance.enable(sm)
+        assert compliance.is_enabled(sm)
+        assert store["audit_log_enabled"] is True
+        assert store["sync_enabled"] is False
+
+        log = AuditLog(tmp_path / "audit.jsonl")
+        log.log_message(
+            conversation_id="c1",
+            branch_id="main",
+            role="user",
+            content="hi",
+            model_name="model",
+        )
+        report = compliance.generate_report(sm, log)
+        assert "Compliance Mode" in report
+        assert "web_page_reader" in report
+
+        compliance.disable(sm)
+        assert not compliance.is_enabled(sm)
+
+
+class TestArtifactAndSnippetStores:
+    def test_artifact_store_roundtrip(self, tmp_path):
+        from backend.artifact_store import ArtifactStore
+        s = ArtifactStore(tmp_path)
+        aid = s.save("My Notes", "markdown", "# Hello")
+        items = s.list_all()
+        assert len(items) == 1 and items[0]["id"] == aid
+        assert s.load(aid)["content"] == "# Hello"
+        assert s.delete(aid)
+        assert s.list_all() == []
+
+    def test_snippet_store_roundtrip(self, tmp_path):
+        from backend.snippet_store import SnippetStore
+        s = SnippetStore(tmp_path)
+        sid = s.save("Hello", "python", "print('hi')")
+        assert len(s.list_all()) == 1
+        assert s.load(sid)["code"] == "print('hi')"
+        assert s.delete(sid)
+        assert s.list_all() == []
