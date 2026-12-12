@@ -279,7 +279,14 @@ class ModelEffortPopover(_PopoverMenu):
     model_selected = Signal(str)
     effort_selected = Signal(str)
 
-    def __init__(self, models: list, current_model: str, current_effort: str, parent=None):
+    def __init__(
+        self,
+        models: list,
+        current_model: str,
+        current_effort: str,
+        parent=None,
+        user_models: list[dict] | None = None,
+    ):
         super().__init__(parent)
         self.setFixedWidth(310)
         layout = QVBoxLayout(self)
@@ -298,6 +305,22 @@ class ModelEffortPopover(_PopoverMenu):
             sep = QFrame()
             sep.setFrameShape(QFrame.HLine)
             layout.addWidget(sep)
+
+        if user_models:
+            lbl_u = QLabel("YOUR MODELS")
+            lbl_u.setProperty("class", "section-title")
+            layout.addWidget(lbl_u)
+            for um in user_models:
+                uname = um.get("name", "")
+                if not uname:
+                    continue
+                btn = _PickerOption(uname, checked=(uname == current_model))
+                btn.clicked.connect(lambda _, name=uname: self._pick_model(name))
+                layout.addWidget(btn)
+
+            sep_u = QFrame()
+            sep_u.setFrameShape(QFrame.HLine)
+            layout.addWidget(sep_u)
 
         lbl_e = QLabel("RESPONSE DEPTH")
         lbl_e.setProperty("class", "section-title")
@@ -335,6 +358,7 @@ class ModelEffortPicker(QWidget):
         self._current_effort = "high"
         self._current_model = ""
         self._models = []
+        self._user_models: list[dict] = []
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -368,6 +392,9 @@ class ModelEffortPicker(QWidget):
     def set_models(self, models: list):
         self._models = models
 
+    def set_user_models(self, adapters: list[dict]):
+        self._user_models = list(adapters) if isinstance(adapters, list) else []
+
     def current_effort(self) -> str:
         return self._current_effort
 
@@ -376,7 +403,13 @@ class ModelEffortPicker(QWidget):
         self._update_label()
 
     def _show_popover(self):
-        pop = ModelEffortPopover(self._models, self._current_model, self._current_effort, self)
+        pop = ModelEffortPopover(
+            self._models,
+            self._current_model,
+            self._current_effort,
+            self,
+            user_models=self._user_models,
+        )
         pop.model_selected.connect(self._on_model_selected)
         pop.effort_selected.connect(self._on_effort_selected)
         pos = self._btn.mapToGlobal(QPoint(0, -pop.sizeHint().height() - 4))

@@ -597,17 +597,29 @@ class MainWindow(QMainWindow):
 
     def _sync_picker_models(self):
         self.chat.thinking_bar.set_models([p.stem for p in self._scan_model_paths()])
+        adapters = self._sm.get("lora_adapters", [])
+        if isinstance(adapters, list):
+            self.chat.thinking_bar.set_user_models(adapters)
 
     def _on_picker_model_switch(self, name: str):
+        adapters = self._sm.get("lora_adapters", [])
+        if isinstance(adapters, list):
+            um = next((a for a in adapters if a.get("name") == name), None)
+            if um:
+                base_path = um.get("base_model_path", "")
+                adapter_path = um.get("adapter_path", "")
+                if base_path:
+                    self._load_model_with_autotune(base_path, lora_path=adapter_path)
+                    return
         match = next((p for p in self._scan_model_paths() if p.stem == name), None)
         if not match:
             return
         path = str(match)
-        if path == self._sm.get("model.path", ""):
+        if path == self._sm.get("model.path", "") and not self._sm.get("model.lora_path", ""):
             return
         self._load_model_with_autotune(path)
 
-    def _load_model_with_autotune(self, path: str):
+    def _load_model_with_autotune(self, path: str, lora_path: str = ""):
         """Load a model with auto-tuned settings based on hardware + GGUF metadata."""
         # Pre-load RAM mismatch check
         try:
@@ -670,12 +682,14 @@ class MainWindow(QMainWindow):
                     self_.tuned.emit()
 
             self._autotune_worker = _AutoTuneWorker()
-            self._autotune_worker.tuned.connect(lambda: self._start_model_load_worker(_path))
+            self._autotune_worker.tuned.connect(
+                lambda: self._start_model_load_worker(_path, lora_path=lora_path)
+            )
             self._autotune_worker.start()
         else:
-            self._start_model_load_worker(path)
+            self._start_model_load_worker(path, lora_path=lora_path)
 
-    def _start_model_load_worker(self, path: str):
+    def _start_model_load_worker(self, path: str, lora_path: str = ""):
         """Launch LoadWorker; show progress dialog; timeout after 60 s."""
         from backend.model_manager import LoadWorker
         from PySide6.QtWidgets import QProgressDialog
@@ -701,6 +715,7 @@ class MainWindow(QMainWindow):
             flash_attn=self._sm.get("model.flash_attn", False),
             type_k=self._sm.get("model.type_k", 1),
             type_v=self._sm.get("model.type_v", 1),
+            lora_path=lora_path,
         )
         # Stop any previous load in flight before starting a new one
         prev = getattr(self, "_load_worker", None)
@@ -712,6 +727,7 @@ class MainWindow(QMainWindow):
         def on_finished():
             prog.close()
             self._sm.set("model.path", path)
+            self._sm.set("model.lora_path", lora_path)
             used_map = self._sm.get("model.last_used", {})
             used_map[path] = int(_time.time())
             self._sm.set("model.last_used", used_map)
@@ -722,6 +738,14 @@ class MainWindow(QMainWindow):
 
         def on_error(msg: str):
             prog.close()
+            if lora_path and "lora" in msg.lower():
+                QMessageBox.warning(
+                    self,
+                    "Adapter Load Failed",
+                    f"Could not apply custom adapter:\n{msg}\n\nLoading base model instead.",
+                )
+                self._start_model_load_worker(path, lora_path="")
+                return
             if "OOM risk" in msg or "MemoryError" in msg:
                 dlg = QMessageBox(self)
                 dlg.setWindowTitle("Not Enough Memory")
@@ -1476,7 +1500,8 @@ class MainWindow(QMainWindow):
 
     def _open_finetune_tab(self):
         from PySide6.QtCore import Qt as _Qt
-        panel = FinetunePanel(self._mm, self._cm, parent=self)
+        panel = FinetunePanel(self._mm, self._cm, parent=self, settings_manager=self._sm)
+        panel.adapter_registered.connect(lambda _entry: self._sync_picker_models())
         panel.setWindowTitle("LoRA Fine-tuning — Nexus")
         panel.setMinimumSize(680, 600)
         panel.setAttribute(_Qt.WA_DeleteOnClose)
