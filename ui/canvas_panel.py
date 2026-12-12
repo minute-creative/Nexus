@@ -17,9 +17,13 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QPlainTextEdit, QTextBrowser, QTableWidget, QTableWidgetItem,
     QStackedWidget, QSplitter, QFileDialog, QApplication,
+    QListWidget, QListWidgetItem, QInputDialog, QComboBox,
 )
-from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtCore import Qt, Signal, QSize, QThread
 from PySide6.QtGui import QFont, QColor
+
+from backend.artifact_store import ArtifactStore
+from backend.snippet_store import SnippetStore
 
 _MONOSPACE = QFont("Cascadia Code, Consolas, Courier New", 11)
 
@@ -54,19 +58,55 @@ def _parse_md_table(text: str) -> tuple[list[str], list[list[str]]]:
     return headers, rows
 
 
+class _CodeRunWorker(QThread):
+    done = Signal(str)
+
+    def __init__(self, lang: str, code: str, parent=None):
+        super().__init__(parent)
+        self._lang = lang
+        self._code = code
+
+    def run(self):
+        from backend.code_sandbox import run_code, format_result
+        res = run_code(self._lang or "python", self._code)
+        self.done.emit(format_result(res))
+
+
 class _CodeEditor(QWidget):
     content_changed = Signal(str)
 
-    def __init__(self, code: str, language: str = "", parent=None):
+    def __init__(self, code: str, language: str = "", snippet_store: SnippetStore | None = None, parent=None):
         super().__init__(parent)
+        self._lang = language or "python"
+        self._snippets = snippet_store or SnippetStore()
+        self._run_worker = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
 
         toolbar = QHBoxLayout()
         self._lang_label = QLabel(language or "code")
         self._lang_label.setProperty("class", "muted")
         toolbar.addWidget(self._lang_label)
+
+        self._snippet_combo = QComboBox()
+        self._snippet_combo.setMinimumWidth(120)
+        self._snippet_combo.setToolTip("Load a saved snippet")
+        self._snippet_combo.currentIndexChanged.connect(self._on_pick_snippet)
+        toolbar.addWidget(self._snippet_combo)
         toolbar.addStretch()
+
+        self._run_btn = QPushButton("Run")
+        self._run_btn.setProperty("class", "primary")
+        self._run_btn.setAccessibleName("Run code snippet in sandbox")
+        self._run_btn.clicked.connect(self._run_code)
+        toolbar.addWidget(self._run_btn)
+
+        save_snip_btn = QPushButton("Save Snippet")
+        save_snip_btn.setProperty("class", "chip")
+        save_snip_btn.clicked.connect(self._save_snippet)
+        toolbar.addWidget(save_snip_btn)
+
         copy_btn = QPushButton("Copy")
         copy_btn.setProperty("class", "chip")
         copy_btn.setFixedWidth(60)
@@ -79,7 +119,56 @@ class _CodeEditor(QWidget):
         self._editor.setPlainText(code)
         self._editor.setProperty("class", "mono")
         self._editor.textChanged.connect(lambda: self.content_changed.emit(self._editor.toPlainText()))
-        layout.addWidget(self._editor)
+        layout.addWidget(self._editor, 1)
+
+        self._output = QPlainTextEdit()
+        self._output.setReadOnly(True)
+        self._output.setMaximumHeight(120)
+        self._output.setProperty("class", "mono")
+        self._output.setVisible(False)
+        layout.addWidget(self._output)
+        self._refresh_snippets()
+
+    def _refresh_snippets(self):
+        self._snippet_combo.blockSignals(True)
+        self._snippet_combo.clear()
+        self._snippet_combo.addItem("Saved snippets...", "")
+        for s in self._snippets.list_all():
+            self._snippet_combo.addItem(f"{s['name']} ({s['language']})", s["id"])
+        self._snippet_combo.blockSignals(False)
+
+    def _on_pick_snippet(self, idx: int):
+        sid = self._snippet_combo.itemData(idx)
+        if not sid:
+            return
+        data = self._snippets.load(sid)
+        if data:
+            self._lang = data.get("language", self._lang)
+            self._lang_label.setText(self._lang)
+            self._editor.setPlainText(data.get("code", ""))
+
+    def _save_snippet(self):
+        code = self._editor.toPlainText().strip()
+        if not code:
+            return
+        name, ok = QInputDialog.getText(self, "Save Snippet", "Snippet name:")
+        if ok and name.strip():
+            self._snippets.save(name.strip(), self._lang, code)
+            self._refresh_snippets()
+
+    def _run_code(self):
+        if self._run_worker and self._run_worker.isRunning():
+            return
+        self._run_btn.setEnabled(False)
+        self._output.setVisible(True)
+        self._output.setPlainText("Running...")
+        self._run_worker = _CodeRunWorker(self._lang, self._editor.toPlainText(), self)
+        self._run_worker.done.connect(self._on_run_done)
+        self._run_worker.start()
+
+    def _on_run_done(self, text: str):
+        self._run_btn.setEnabled(True)
+        self._output.setPlainText(text)
 
     def _copy(self):
         QApplication.clipboard().setText(self._editor.toPlainText())
@@ -211,11 +300,18 @@ class CanvasPanel(QWidget):
     content_changed = Signal(str)
     closed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        store: ArtifactStore | None = None,
+        snippet_store: SnippetStore | None = None,
+    ):
         super().__init__(parent)
         self.setMinimumWidth(320)
         self._artifact_type = ""
         self._widget: QWidget | None = None
+        self._store = store or ArtifactStore()
+        self._snippet_store = snippet_store or SnippetStore()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -227,16 +323,24 @@ class CanvasPanel(QWidget):
         header.setFixedHeight(42)
         hbox = QHBoxLayout(header)
         hbox.setContentsMargins(12, 0, 8, 0)
+        hbox.setSpacing(6)
 
         self._title = QLabel("Canvas")
         self._title.setProperty("class", "subheading")
         hbox.addWidget(self._title)
         hbox.addStretch()
 
+        self._lib_btn = QPushButton("Library")
+        self._lib_btn.setProperty("class", "chip")
+        self._lib_btn.setCheckable(True)
+        self._lib_btn.setAccessibleName("Toggle saved artifact library")
+        self._lib_btn.toggled.connect(self._toggle_library)
+        hbox.addWidget(self._lib_btn)
+
         save_btn = QPushButton("Save")
         save_btn.setProperty("class", "primary")
         save_btn.setFixedWidth(60)
-        save_btn.setAccessibleName("Save canvas content to file")
+        save_btn.setAccessibleName("Save canvas content to library and file")
         save_btn.clicked.connect(self._save)
         hbox.addWidget(save_btn)
 
@@ -248,10 +352,25 @@ class CanvasPanel(QWidget):
 
         root.addWidget(header)
 
+        self._library_drawer = QWidget()
+        lib_lyt = QVBoxLayout(self._library_drawer)
+        lib_lyt.setContentsMargins(8, 8, 8, 8)
+        lib_lyt.setSpacing(6)
+        self._library_list = QListWidget()
+        self._library_list.setMaximumHeight(160)
+        self._library_list.itemClicked.connect(self._on_library_clicked)
+        lib_lyt.addWidget(self._library_list)
+        del_btn = QPushButton("Delete Selected Artifact")
+        del_btn.setProperty("class", "danger")
+        del_btn.clicked.connect(self._delete_selected_artifact)
+        lib_lyt.addWidget(del_btn)
+        self._library_drawer.setVisible(False)
+        root.addWidget(self._library_drawer)
+
         # Content area
         self._content_area = QVBoxLayout()
         self._content_area.setContentsMargins(8, 8, 8, 8)
-        root.addLayout(self._content_area)
+        root.addLayout(self._content_area, 1)
 
         self.setProperty("class", "side-dock")
 
@@ -265,7 +384,7 @@ class CanvasPanel(QWidget):
 
         t = artifact_type.lower()
         if t in ("code", "python", "javascript", "typescript", "bash", "js", "ts", "py"):
-            w = _CodeEditor(content, language=t)
+            w = _CodeEditor(content, language=t, snippet_store=self._snippet_store)
         elif t == "table":
             w = _TableView(content)
         elif t == "html":
@@ -300,10 +419,37 @@ class CanvasPanel(QWidget):
             self._widget.deleteLater()
             self._widget = None
 
+    def _toggle_library(self, checked: bool):
+        if checked:
+            self._refresh_library()
+        self._library_drawer.setVisible(checked)
+
+    def _refresh_library(self):
+        self._library_list.clear()
+        for item in self._store.list_all():
+            row = QListWidgetItem(f"{item['title']}  [{item['type']}]")
+            row.setData(Qt.UserRole, item["id"])
+            self._library_list.addItem(row)
+
+    def _on_library_clicked(self, item: QListWidgetItem):
+        aid = item.data(Qt.UserRole)
+        data = self._store.load(aid)
+        if data:
+            self.load_artifact(data.get("type", "markdown"), data.get("content", ""), data.get("title", ""))
+
+    def _delete_selected_artifact(self):
+        item = self._library_list.currentItem()
+        if not item:
+            return
+        self._store.delete(item.data(Qt.UserRole))
+        self._refresh_library()
+
     def _save(self):
         content = self.get_content()
         if not content:
             return
+        self._store.save(self._title.text(), self._artifact_type or "markdown", content)
+        self._refresh_library()
         ext_map = {
             "markdown": "md", "code": "txt", "python": "py",
             "javascript": "js", "typescript": "ts", "table": "md", "html": "html",

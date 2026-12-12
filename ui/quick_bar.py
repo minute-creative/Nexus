@@ -18,24 +18,33 @@ from PySide6.QtWidgets import (
 from backend.quick_actions import BUILT_IN_ACTIONS, QuickAction
 
 
+_MICRO_TEMPLATES = [
+    ("summarize_clip", "Summarize clipboard", "Summarize the clipboard text concisely."),
+    ("fix_error", "Fix this error", "Explain and fix this error from my clipboard."),
+    ("rewrite_shorter", "Rewrite shorter", "Rewrite the clipboard text to be shorter and clearer."),
+    ("translate", "Translate", "Translate the clipboard text into English."),
+]
+
+
 class QuickBar(QFrame):
     """Floating input bar for quick queries and actions.
 
-    Appears on Alt+Space, dismisses on Escape. Shows quick actions when input
-    is empty; filters them as the user types.
+    Appears on Alt+Space, dismisses on Escape. Shows quick actions & templates
+    when input is empty; filters them as the user types.
     """
 
-    query_submitted = Signal(str)        # user typed a free-form question
-    action_selected = Signal(str, str)   # (action_id, clipboard_text)
+    query_submitted = Signal(str)
+    action_selected = Signal(str, str)
     dismissed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, settings_manager=None):
         super().__init__(
             parent,
             Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint,
         )
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedWidth(680)
+        self._sm = settings_manager
         self._clipboard_text = ""
         self._setup_ui()
         self._setup_style()
@@ -77,6 +86,11 @@ class QuickBar(QFrame):
         self._list.setMaximumHeight(280)
         self._list.setFocusPolicy(Qt.NoFocus)
         layout.addWidget(self._list)
+
+        self._uses_lbl = QLabel()
+        self._uses_lbl.setProperty("class", "muted")
+        self._refresh_uses_label()
+        layout.addWidget(self._uses_lbl)
 
         outer.addWidget(self._container)
 
@@ -132,6 +146,20 @@ class QuickBar(QFrame):
     def _on_text_changed(self, text: str):
         self._populate_actions(text)
 
+    def _refresh_uses_label(self):
+        n = 0
+        if self._sm is not None:
+            v = self._sm.get("quickbar_uses", 0)
+            n = v if isinstance(v, int) and not isinstance(v, bool) else 0
+        self._uses_lbl.setText(f"Used {n} times")
+
+    def _increment_uses(self):
+        if self._sm is not None:
+            v = self._sm.get("quickbar_uses", 0)
+            n = (v if isinstance(v, int) and not isinstance(v, bool) else 0) + 1
+            self._sm.set("quickbar_uses", n)
+        self._refresh_uses_label()
+
     def _populate_actions(self, query: str):
         self._list.clear()
         q = query.lower().strip()
@@ -139,6 +167,13 @@ class QuickBar(QFrame):
             if not q or q in action.label.lower() or q in action.id:
                 item = QListWidgetItem(f"{action.icon}  {action.label}")
                 item.setData(Qt.UserRole, ("action", action.id))
+                self._list.addItem(item)
+
+        if not q:
+            for tid, label, tip in _MICRO_TEMPLATES:
+                item = QListWidgetItem(f"Template: {label}")
+                item.setToolTip(tip)
+                item.setData(Qt.UserRole, ("action", tid))
                 self._list.addItem(item)
 
         if q and self._list.count() == 0:
@@ -152,11 +187,13 @@ class QuickBar(QFrame):
             self.close()
             self.dismissed.emit()
             return
+        self._increment_uses()
         self.close()
         self.query_submitted.emit(query)
 
     def _on_item_activated(self, item: QListWidgetItem):
         kind, value = item.data(Qt.UserRole)
+        self._increment_uses()
         self.close()
         if kind == "action":
             self.action_selected.emit(value, self._clipboard_text)

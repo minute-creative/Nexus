@@ -822,6 +822,19 @@ class SettingsDialog(QDialog):
         sgl.addWidget(btn_save_sys)
         layout.addWidget(sys_grp)
 
+        proactive_grp = QGroupBox("Desktop Context")
+        pgl = QVBoxLayout(proactive_grp)
+        self.proactive_check = QCheckBox(
+            "Show helpful toast suggestions when switching apps (off by default)"
+        )
+        self.proactive_check.setAccessibleName("Toggle proactive app switch suggestions")
+        self.proactive_check.setChecked(self._sm_bool("proactive_suggestions", False))
+        self.proactive_check.toggled.connect(
+            lambda c: self._sm.set("proactive_suggestions", c)
+        )
+        pgl.addWidget(self.proactive_check)
+        layout.addWidget(proactive_grp)
+
         layout.addStretch()
         self.tabs.addTab(w, "Appearance")
 

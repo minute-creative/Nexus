@@ -124,7 +124,7 @@ class MainWindow(QMainWindow):
 
         QTimer.singleShot(5000, self._check_unused_models)
 
-        self._quick_bar = QuickBar(None)
+        self._quick_bar = QuickBar(None, settings_manager=self._sm)
         self._quick_bar.query_submitted.connect(self._on_quick_query)
         self._quick_bar.action_selected.connect(self._on_quick_action)
 
@@ -502,6 +502,9 @@ class MainWindow(QMainWindow):
         self.sidebar.branch_merge_requested.connect(self._merge_branch)
         self.sidebar.branch_delete_requested.connect(self._delete_branch)
         self.chat.open_settings_requested.connect(lambda: self._open_settings_tab("Model"))
+        self.chat.open_files_requested.connect(self._open_files_tab)
+        self.chat.open_branches_requested.connect(self._open_branch_tree)
+        self.chat.slash_command_requested.connect(self._on_slash_command)
         self._apply_simple_mode(
             self._sm.get("ui.simple_mode", True)
             if isinstance(self._sm.get("ui.simple_mode", True), bool)
@@ -1669,10 +1672,33 @@ class MainWindow(QMainWindow):
             if self._active_window_watcher:
                 self._active_window_watcher.stop()
 
+    def _on_slash_command(self, cmd: str, arg: str):
+        if cmd == "new":
+            self._new_chat()
+        elif cmd == "branch" and self._conv:
+            name = arg.strip()
+            if not name:
+                self._create_branch()
+                return
+            messages = self._cm.get_branch_messages(self._conv)
+            bid = self._cm.create_branch(self._conv, name, len(messages))
+            self._cm.switch_branch(self._conv, bid)
+            self._save_current()
+            self.chat.set_conversation(self._conv)
+            self.sidebar.refresh_branches(self._conv)
+
     def _on_active_window_changed(self, ctx):
         fragment = ctx.to_prompt_fragment()
         if fragment:
             self._sm.set("_active_window_context", fragment)
+        if not self._sm.get("proactive_suggestions", False):
+            return
+        app_name = getattr(ctx, "app_name", "") or getattr(ctx, "process_name", "")
+        if not app_name or app_name == getattr(self, "_last_proactive_app", ""):
+            return
+        self._last_proactive_app = app_name
+        from backend.win_notifications import send_toast
+        send_toast("Nexus", f"Working in {app_name}? Press Alt+Space for quick AI help.")
 
     def _open_computer_use(self):
         from PySide6.QtWidgets import (

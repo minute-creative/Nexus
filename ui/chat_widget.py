@@ -845,6 +845,8 @@ class _SaveKVWorker(QThread):
 
 class WelcomeScreen(QWidget):
     prompt_clicked = Signal(str)
+    open_files_requested = Signal()
+    open_branches_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -884,6 +886,25 @@ class WelcomeScreen(QWidget):
             btn.clicked.connect(lambda _, p=prompt: self.prompt_clicked.emit(p))
             grid.addWidget(btn)
         layout.addLayout(grid)
+
+        disc_row = QHBoxLayout()
+        disc_row.setSpacing(10)
+        btn_files = QPushButton("Drop a PDF — ask it anything\nSearch indexed folders and local files")
+        btn_files.setProperty("class", "card-btn")
+        btn_files.setMinimumHeight(60)
+        btn_files.setCursor(Qt.PointingHandCursor)
+        btn_files.setAccessibleName("Open document library and file chat")
+        btn_files.clicked.connect(self.open_files_requested.emit)
+        disc_row.addWidget(btn_files)
+
+        btn_branches = QPushButton("Explore multiple answers — try branching\nCompare alternative drafts side by side")
+        btn_branches.setProperty("class", "card-btn")
+        btn_branches.setMinimumHeight(60)
+        btn_branches.setCursor(Qt.PointingHandCursor)
+        btn_branches.setAccessibleName("Open conversation branch tree")
+        btn_branches.clicked.connect(self.open_branches_requested.emit)
+        disc_row.addWidget(btn_branches)
+        layout.addLayout(disc_row)
 
         layout.addStretch(3)
 
@@ -944,6 +965,9 @@ class ChatWidget(QWidget):
     artifact_ready = Signal(str, str)
     open_settings_requested = Signal()
     memories_pending = Signal(int)
+    open_files_requested = Signal()
+    open_branches_requested = Signal()
+    slash_command_requested = Signal(str, str)  # (command, arg)
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
@@ -1117,6 +1141,8 @@ class ChatWidget(QWidget):
         # Welcome screen
         self._welcome = WelcomeScreen()
         self._welcome.prompt_clicked.connect(self._on_suggestion)
+        self._welcome.open_files_requested.connect(self.open_files_requested.emit)
+        self._welcome.open_branches_requested.connect(self.open_branches_requested.emit)
         layout.addWidget(self._welcome)
 
         # Messages scroll area
@@ -1778,12 +1804,56 @@ class ChatWidget(QWidget):
         self._update_ctx()
         self._scroll_to_bottom()
 
+    def _handle_slash_command(self, text: str) -> bool:
+        """Handle inline composer slash commands; returns True if consumed."""
+        if not text.startswith("/"):
+            return False
+        parts = text[1:].strip().split(None, 1)
+        if not parts:
+            return False
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd == "help":
+            self._show_welcome(False)
+            self._show_system_message(
+                "Commands: /new, /branch <name>, /files, /branches, /summarize, /export, /model, /clear"
+            )
+            return True
+        if cmd == "files":
+            self.open_files_requested.emit()
+            return True
+        if cmd in ("branches", "tree"):
+            self.open_branches_requested.emit()
+            return True
+        if cmd == "export":
+            self._export_conversation()
+            return True
+        if cmd == "model":
+            self.open_settings_requested.emit()
+            return True
+        if cmd == "clear":
+            self._clear_messages()
+            return True
+        if cmd in ("new", "branch"):
+            self.slash_command_requested.emit(cmd, arg)
+            return True
+        if cmd == "summarize":
+            self.input.setPlainText("Please summarize the key points from our conversation so far.")
+            return False
+        return False
+
     def _send(self):
         if not self._conv:
             return
         text = self.input.toPlainText().strip()
         if not text and not self._pending_image:
             return
+        if text.startswith("/") and not self._pending_image:
+            if self._handle_slash_command(text):
+                self.input.clear()
+                return
+            text = self.input.toPlainText().strip()
         if not self._mm.is_loaded():
             self._no_model_bar.setVisible(True)
             return

@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -52,12 +53,18 @@ class AgentPanel(QWidget):
 
         btn_row = QHBoxLayout()
         self._run_btn = QPushButton("Run Agent")
+        self._run_btn.setProperty("class", "primary")
         self._run_btn.clicked.connect(self._on_run)
         self._stop_btn = QPushButton("Stop")
+        self._stop_btn.setProperty("class", "danger")
         self._stop_btn.setEnabled(False)
         self._stop_btn.clicked.connect(self._on_stop)
+        self._save_wf_btn = QPushButton("Save as Workflow")
+        self._save_wf_btn.setProperty("class", "chip")
+        self._save_wf_btn.clicked.connect(self._save_as_workflow)
         btn_row.addWidget(self._run_btn)
         btn_row.addWidget(self._stop_btn)
+        btn_row.addWidget(self._save_wf_btn)
         btn_row.addStretch()
         top_layout.addLayout(btn_row)
         splitter.addWidget(top)
@@ -99,6 +106,26 @@ class AgentPanel(QWidget):
             item.setToolTip(wf.description)
             self._wf_list.addItem(item)
 
+    def _save_as_workflow(self):
+        task = self._task_input.toPlainText().strip()
+        if not task:
+            return
+        name, ok = QInputDialog.getText(self, "Save as Workflow", "Workflow name:")
+        if not ok or not name.strip():
+            return
+        import re
+        from backend.automation import Workflow, WorkflowStep
+        slug = re.sub(r"[^\w-]+", "_", name.strip().lower()).strip("_") or "custom_wf"
+        wf = Workflow(
+            id=slug,
+            name=name.strip(),
+            description=task,
+            icon="[WF]",
+            steps=[WorkflowStep(kind="prompt", prompt=task)],
+        )
+        self._auto_mgr.save(wf)
+        self._refresh_workflows()
+
     def _on_run(self):
         task = self._task_input.toPlainText().strip()
         if not task:
@@ -113,8 +140,13 @@ class AgentPanel(QWidget):
         wf = self._auto_mgr.get(wf_id)
         if wf:
             self._log.append(f"<b>Running workflow: {wf.name}</b>")
-            # Run in background via agent runner if steps contain prompts
-            self._start_agent(f"[Workflow] {wf.name}: {wf.description}")
+            task_prompt = ""
+            if wf.steps and getattr(wf.steps[0], "prompt", ""):
+                task_prompt = wf.steps[0].prompt
+            else:
+                task_prompt = f"[Workflow] {wf.name}: {wf.description}"
+            self._start_agent(task_prompt)
+            self.task_submitted.emit(task_prompt)
 
     def _start_agent(self, task: str):
         try:
