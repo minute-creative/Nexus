@@ -7,6 +7,43 @@ on:
     branches: [main]
 
 jobs:
+  changes:
+    name: Detect build-relevant changes
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.setmatrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            build:
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/nuitka-build.yml'
+              - 'requirements.txt'
+
+      - name: Compose build matrix
+        # CPU and Vulkan build on every run (fast, quick feedback). The CUDA
+        # variant is a slow from-source compile, so it is included ONLY when a
+        # build-relevant file changed (workflows / requirements) or on a push to
+        # main (so releases always get the CUDA exe). On ordinary PR pushes that
+        # touch only app code, CUDA is skipped entirely.
+        id: setmatrix
+        shell: bash
+        run: |
+          CPU='{"variant":"CPU","exe_name":"Nexus-CPU","llama_install":"pip install llama-cpp-python==0.3.38 --no-cache-dir"}'
+          VULKAN='{"variant":"Vulkan","exe_name":"Nexus-Vulkan","llama_install":"pip install llama-cpp-python==0.3.38 --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan"}'
+          CUDA='{"variant":"CUDA","exe_name":"Nexus-CUDA","llama_install":""}'
+          if [ "${{ steps.filter.outputs.build }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
+            echo "matrix={\"include\":[${CPU},${VULKAN},${CUDA}]}" >> "$GITHUB_OUTPUT"
+            echo "CUDA build INCLUDED (build files changed or push to main)"
+          else
+            echo "matrix={\"include\":[${CPU},${VULKAN}]}" >> "$GITHUB_OUTPUT"
+            echo "CUDA build SKIPPED (no build-relevant changes on this PR)"
+          fi
+
   lint:
     name: Syntax & Import Check
     runs-on: ubuntu-latest
@@ -41,26 +78,17 @@ jobs:
 
   build-windows:
     name: Windows Build (${{ matrix.variant }})
+    needs: changes
     runs-on: windows-2022
+    env:
+      LLAMA_CPP_VERSION: "0.3.38"
+      # Consumer NVIDIA GPUs only: 61 Pascal (GTX 10xx), 75 Turing (GTX 16xx /
+      # RTX 20xx), 86 Ampere (RTX 30xx), 89 Ada (RTX 40xx). Dropping Maxwell(50),
+      # Volta(70), A100(80) and Hopper(90) roughly halves the from-source compile.
+      CUDA_ARCHS: "61;75;86;89"
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - variant: CPU
-            exe_name: Nexus-CPU
-            llama_install: "pip install llama-cpp-python --no-cache-dir"
-          - variant: Vulkan
-            exe_name: Nexus-Vulkan
-            llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan"
-          - variant: CUDA
-            exe_name: Nexus-CUDA
-            # Build from source (not the prebuilt wheel) for two reasons proven on
-            # real hardware: (1) the prebuilt cu124 wheel crashes with an illegal
-            # instruction on CPUs without AVX-512 (e.g. AMD Zen2) — GGML_NATIVE=off
-            # + AVX2 baseline fixes that; (2) we bundle the CUDA runtime DLLs in a
-            # later step so users don't need the CUDA Toolkit. Source build is slow
-            # (~20-40 min) and needs nvcc (installed in the CUDA-toolkit step).
-            llama_install: 'pip install ninja && set "CMAKE_GENERATOR=Ninja" && set "CMAKE_ARGS=-DGGML_CUDA=on -DGGML_AVX2=on -DGGML_AVX512=off -DGGML_NATIVE=off" && pip install llama-cpp-python --no-cache-dir --no-binary=llama-cpp-python'
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -86,6 +114,8 @@ jobs:
         shell: cmd
 
       - name: Install CUDA Toolkit (CUDA variant only)
+        # Needed even on a wheel cache hit: the Bundle step copies cudart/cublas
+        # runtime DLLs out of CUDA_PATH, and nvcc is needed on a cache miss.
         if: matrix.variant == 'CUDA'
         uses: Jimver/cuda-toolkit@v0.2.19
         id: cuda-toolkit
@@ -94,25 +124,50 @@ jobs:
           method: "network"
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "nvml_dev", "visual_studio_integration"]'
 
-      - name: Set up MSVC dev environment (CUDA variant only)
-        # The CUDA variant builds llama-cpp-python from source, which needs the
-        # MSVC C/C++ compiler (cl.exe/nmake) on PATH. Without this, CMake fails
-        # with "CMakeDetermineCompilerId ... Configuring incomplete" and falls
-        # back to NMake with no compiler. windows-latest ships VS2022 but the
-        # dev env must be activated for the compiler to be found.
+      - name: Restore cached CUDA wheel
+        # The from-source CUDA compile is the slow part (~40-80 min). Cache the
+        # built wheel keyed on version + arch/flags (bump -vN below if those
+        # change). On a hit we skip the compile entirely and just install it.
         if: matrix.variant == 'CUDA'
+        id: cuda-wheel-cache
+        uses: actions/cache@v4
+        with:
+          path: wheelhouse
+          key: llamacpp-cuda-${{ env.LLAMA_CPP_VERSION }}-arch61-75-86-89-cu124-py311-v1
+
+      - name: Set up MSVC dev environment (CUDA build, cache miss only)
+        # Only needed to compile the wheel from source; skipped on a cache hit.
+        if: matrix.variant == 'CUDA' && steps.cuda-wheel-cache.outputs.cache-hit != 'true'
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Build CUDA llama-cpp-python wheel (cache miss only)
+        # Build from source (not the prebuilt wheel): the prebuilt cu124 wheel
+        # crashes with an illegal instruction on CPUs without AVX-512 (e.g. AMD
+        # Zen2); GGML_NATIVE=off + AVX2 baseline fixes that. Output goes to
+        # wheelhouse/ so the next run restores it from cache instead of recompiling.
+        if: matrix.variant == 'CUDA' && steps.cuda-wheel-cache.outputs.cache-hit != 'true'
+        run: |
+          pip install ninja
+          set "CMAKE_GENERATOR=Ninja"
+          set "CMAKE_ARGS=-DGGML_CUDA=on -DGGML_AVX2=on -DGGML_AVX512=off -DGGML_NATIVE=off -DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%"
+          pip wheel llama-cpp-python==%LLAMA_CPP_VERSION% --no-binary=llama-cpp-python --no-cache-dir -w wheelhouse
+        shell: cmd
+
+      - name: Install CUDA llama-cpp-python wheel
+        if: matrix.variant == 'CUDA'
+        run: pip install --find-links=wheelhouse --only-binary=llama-cpp-python llama-cpp-python==%LLAMA_CPP_VERSION%
+        shell: cmd
+
       - name: Install llama-cpp-python (${{ matrix.variant }})
+        if: matrix.variant != 'CUDA'
         run: ${{ matrix.llama_install }}
         shell: cmd
-        continue-on-error: true
 
       - name: Bundle CUDA runtime DLLs into llama_cpp (CUDA variant only)
         # The CUDA build links against cudart/cublas, which are NOT on an end
         # user's machine (the GeForce driver doesn't ship them). Copy them next to
-        # the other llama_cpp native libs so --collect-all llama_cpp bundles them
-        # into the exe and it runs without the CUDA Toolkit installed.
+        # the other llama_cpp native libs so --collect-binaries llama_cpp bundles
+        # them into the exe and it runs without the CUDA Toolkit installed.
         if: matrix.variant == 'CUDA'
         run: |
           # Locate the package dir WITHOUT importing llama_cpp: importing it loads
