@@ -80,7 +80,7 @@ Items intentionally deferred — complex, platform-specific, or requires externa
 
 ---
 
-## Packaged exe — WinError 3 on model load (2026-12-12)
+## ~~Packaged exe — WinError 3 on model load~~ (RESOLVED 2026-12-12)
 
 **What:** The PyInstaller onefile exe fails to load a model with
 `[WinError 3] The system cannot find the path specified: 'C:\Users\...\AppData\Local\Temp\...'`.

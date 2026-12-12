@@ -70,10 +70,10 @@ that run (82-min compile skipped), proving the fast-build path works.
 
 ## Open issues (carried to backlog)
 
-- **Packaged exe fails model load — `[WinError 3]` on a `_MEI` temp path.** Loading
-  from source (`python main.py`, full requirements) works; only the PyInstaller
-  onefile fails. A bundled file is missing. Needs the full error path from the exe
-  to name the exact file. **Blocks distribution.**
+- ~~Packaged exe fails model load — `[WinError 3]` on a `_MEI` temp path.~~
+  **RESOLVED.** A fresh exe from the hardened build (bundled `llama_cpp` via
+  import-free collection) loads and chats end-to-end on the Arc. The earlier
+  failure was a stale/partial download predating the bundling fix.
 - **Code signing** not yet wired (unsigned exes trigger SmartScreen). See
   `docs/CODE_SIGNING.md` — recommended route is Azure Trusted Signing.
 - **First-run Vulkan warmup** fix is logic-verified; confirm the cold-start
