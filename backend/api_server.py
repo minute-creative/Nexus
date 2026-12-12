@@ -131,13 +131,28 @@ def health():
     return {"status": "ok", "model_loaded": loaded}
 
 
+_server = None
+
+
+def stop_server():
+    global _server
+    if _server is not None:
+        _server.should_exit = True
+        _server = None
+
+
 def run_in_thread(port: int = 1234):
     def _run():
+        global _server
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         config = uvicorn.Config(app, host="127.0.0.1", port=port, loop="asyncio", log_level="warning")
         server = uvicorn.Server(config)
+        _server = server
         loop.run_until_complete(server.serve())
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return t
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()

@@ -9,11 +9,37 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QTabWidget, QFrame,
     QMessageBox, QFormLayout,
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 
 from backend.finetune_manager import (
     DatasetBuilder, FinetuneConfig, FinetuneWorker, check_dependencies,
 )
+
+
+class _DatasetWorker(QThread):
+    done = Signal(int, str)
+    failed = Signal(str)
+
+    def __init__(self, folder: Path, out: Path, parent=None):
+        super().__init__(parent)
+        self._folder = folder
+        self._out = out
+
+    def run(self):
+        try:
+            count = DatasetBuilder(self._out).build_from_folder(self._folder)
+            self.done.emit(count, self._folder.name)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class _InstallDepsWorker(QThread):
+    done = Signal(int, str, str)
+
+    def run(self):
+        from backend.finetune_manager import install_dependencies
+        result = install_dependencies()
+        self.done.emit(result.returncode, result.stdout or "", result.stderr or "")
 
 
 class FinetunePanel(QWidget):
@@ -22,6 +48,8 @@ class FinetunePanel(QWidget):
         self._mm = model_manager
         self._cm = context_manager
         self._worker = None
+        self._prep_worker = None
+        self._install_worker = None
         self._dataset_path: Path | None = None
         self._setup_ui()
 
@@ -30,27 +58,27 @@ class FinetunePanel(QWidget):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(14)
 
-        layout.addWidget(QLabel("<b style='font-size:16px'>LoRA Fine-tuning</b>"))
+        hdr = QLabel("Custom Model Training (LoRA)")
+        hdr.setProperty("class", "heading")
+        layout.addWidget(hdr)
         layout.addWidget(QLabel(
-            "Train a LoRA adapter on your documents or conversation history to personalise the model.",
+            "Train an adapter on your documents or conversation history to personalize model tone.",
             wordWrap=True,
         ))
 
         ok, missing = check_dependencies()
         if not ok:
             banner = QFrame()
-            banner.setStyleSheet(
-                "QFrame{background:#1c1a0e;border:1px solid #78350f;border-radius:6px;padding:4px}"
-            )
+            banner.setProperty("class", "banner-warn")
             bl = QHBoxLayout(banner)
             bl.addWidget(QLabel(
-                f"⚠  Training requires: {', '.join(missing)}\n"
+                f"Training requires additional packages: {', '.join(missing)}. "
                 "Click Install to set up automatically (requires internet).",
                 wordWrap=True,
             ), 1)
-            btn_install = QPushButton("Install")
-            btn_install.clicked.connect(self._install_deps)
-            bl.addWidget(btn_install)
+            self._btn_install_deps = QPushButton("Install")
+            self._btn_install_deps.clicked.connect(self._install_deps)
+            bl.addWidget(self._btn_install_deps)
             layout.addWidget(banner)
 
         tabs = QTabWidget()
@@ -61,29 +89,31 @@ class FinetunePanel(QWidget):
         dl = QVBoxLayout(data_tab)
         dl.setContentsMargins(12, 12, 12, 12)
         dl.setSpacing(10)
-        dl.addWidget(QLabel("<b>Training Data</b>"))
+        lbl_td = QLabel("Training Data")
+        lbl_td.setProperty("class", "heading")
+        dl.addWidget(lbl_td)
         dl.addWidget(QLabel("Pick a folder of documents, or use your conversation history.", wordWrap=True))
 
         folder_row = QHBoxLayout()
         self._folder_label = QLabel("No folder selected")
-        self._folder_label.setStyleSheet("color:#71717a;font-size:12px")
+        self._folder_label.setProperty("class", "muted")
         folder_row.addWidget(self._folder_label, 1)
-        btn_folder = QPushButton("Select Folder…")
+        btn_folder = QPushButton("Select Folder...")
         btn_folder.clicked.connect(self._pick_folder)
         folder_row.addWidget(btn_folder)
         dl.addLayout(folder_row)
 
-        dl.addWidget(QLabel("— or —", alignment=Qt.AlignCenter))
+        dl.addWidget(QLabel("or", alignment=Qt.AlignCenter))
 
         btn_convs = QPushButton("Use My Conversation History")
         btn_convs.clicked.connect(self._use_conversations)
         dl.addWidget(btn_convs)
 
         self._data_status = QLabel("")
-        self._data_status.setStyleSheet("font-size:11px;color:#16a34a")
+        self._data_status.setProperty("class", "status-ok")
         dl.addWidget(self._data_status)
         dl.addStretch()
-        tabs.addTab(data_tab, "1 · Data")
+        tabs.addTab(data_tab, "1. Data")
 
         # Tab 2: Model
         model_tab = QWidget()
@@ -91,16 +121,15 @@ class FinetunePanel(QWidget):
         ml.setContentsMargins(12, 12, 12, 12)
         ml.setSpacing(10)
         self._base_model = QLineEdit("TinyLlama/TinyLlama-1.1B-Chat-v1.0")
-        self._base_model.setPlaceholderText("HuggingFace model name or local path")
+        self._base_model.setPlaceholderText("HuggingFace model name or local folder path")
         ml.addRow("Base model:", self._base_model)
         ml.addRow("", QLabel(
-            "Use a HuggingFace model name (e.g. TinyLlama/TinyLlama-1.1B-Chat-v1.0) "
-            "or a local folder path.",
+            "Use a HuggingFace model name or a local model folder path.",
             wordWrap=True,
         ))
         self._output_dir = QLineEdit(str(Path.home() / ".nexus" / "lora_adapters" / "my_adapter"))
         ml.addRow("Save adapter to:", self._output_dir)
-        tabs.addTab(model_tab, "2 · Model")
+        tabs.addTab(model_tab, "2. Model")
 
         # Tab 3: Hyperparameters
         hp_tab = QWidget()
@@ -110,7 +139,7 @@ class FinetunePanel(QWidget):
         self._lora_rank = QSpinBox()
         self._lora_rank.setRange(4, 128)
         self._lora_rank.setValue(16)
-        self._lora_rank.setToolTip("Higher = more capacity but more memory. 16 is a good default.")
+        self._lora_rank.setToolTip("Higher rank gives more capacity but uses more memory (16 recommended).")
         hl.addRow("LoRA rank:", self._lora_rank)
         self._epochs = QSpinBox()
         self._epochs.setRange(1, 20)
@@ -126,7 +155,7 @@ class FinetunePanel(QWidget):
         self._batch_size.setRange(1, 32)
         self._batch_size.setValue(4)
         hl.addRow("Batch size:", self._batch_size)
-        tabs.addTab(hp_tab, "3 · Hyperparameters")
+        tabs.addTab(hp_tab, "3. Parameters")
 
         # Tab 4: Train
         train_tab = QWidget()
@@ -135,15 +164,13 @@ class FinetunePanel(QWidget):
         tl.setSpacing(8)
 
         btn_row = QHBoxLayout()
-        self._btn_train = QPushButton("▶  Start Training")
-        self._btn_train.setStyleSheet(
-            "background:#16a34a;color:#fff;border:none;border-radius:6px;"
-            "font-weight:600;padding:0 16px;height:36px"
-        )
+        self._btn_train = QPushButton("Start Training")
+        self._btn_train.setProperty("class", "primary")
         self._btn_train.setFixedHeight(36)
         self._btn_train.clicked.connect(self._start_training)
         btn_row.addWidget(self._btn_train)
-        self._btn_stop = QPushButton("■  Stop")
+        self._btn_stop = QPushButton("Stop")
+        self._btn_stop.setProperty("class", "danger")
         self._btn_stop.setVisible(False)
         self._btn_stop.clicked.connect(self._stop_training)
         btn_row.addWidget(self._btn_stop)
@@ -153,38 +180,38 @@ class FinetunePanel(QWidget):
         self._progress = QProgressBar()
         self._progress.setFixedHeight(8)
         self._progress.setTextVisible(False)
-        self._progress.setStyleSheet(
-            "QProgressBar{background:#27272a;border:none;border-radius:4px}"
-            "QProgressBar::chunk{background:#16a34a;border-radius:4px}"
-        )
         self._progress.setVisible(False)
         tl.addWidget(self._progress)
 
         self._status_label = QLabel("")
-        self._status_label.setStyleSheet("font-size:11px;color:#71717a")
+        self._status_label.setProperty("class", "muted")
         tl.addWidget(self._status_label)
 
         self._log = QPlainTextEdit()
         self._log.setReadOnly(True)
-        self._log.setStyleSheet(
-            "background:#0d0d0f;color:#a1a1aa;font-family:monospace;font-size:11px;border:none"
-        )
         tl.addWidget(self._log, 1)
-        tabs.addTab(train_tab, "4 · Train")
+        tabs.addTab(train_tab, "4. Train")
 
     def _pick_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Select Training Data Folder")
         if not folder:
             return
         out = Path.home() / ".nexus" / "finetune_datasets" / "dataset.jsonl"
-        count = DatasetBuilder(out).build_from_folder(Path(folder))
+        self._folder_label.setText(f"Preparing {Path(folder).name}...")
+        self._data_status.setText("Scanning files...")
+        self._prep_worker = _DatasetWorker(Path(folder), out, self)
+        self._prep_worker.done.connect(lambda count, name: self._on_dataset_ready(out, count, name))
+        self._prep_worker.failed.connect(lambda err: self._data_status.setText(f"Error: {err}"))
+        self._prep_worker.start()
+
+    def _on_dataset_ready(self, out: Path, count: int, name: str):
         self._dataset_path = out
-        self._folder_label.setText(Path(folder).name)
-        self._data_status.setText(f"✓  {count} training samples prepared")
+        self._folder_label.setText(name)
+        self._data_status.setText(f"{count} training samples prepared")
 
     def _use_conversations(self):
         if not self._cm:
-            QMessageBox.warning(self, "No data", "Context manager not available.")
+            QMessageBox.warning(self, "No data", "Conversation history is not available.")
             return
         convs = []
         try:
@@ -198,21 +225,31 @@ class FinetunePanel(QWidget):
         count = DatasetBuilder(out).build_from_conversations(convs)
         self._dataset_path = out
         self._folder_label.setText("Conversation history")
-        self._data_status.setText(f"✓  {count} training pairs from conversations")
+        self._data_status.setText(f"{count} training pairs from conversations")
 
     def _install_deps(self):
-        from backend.finetune_manager import install_dependencies
-        self._log.appendPlainText("Installing training dependencies (this may take a few minutes)…")
-        result = install_dependencies()
-        self._log.appendPlainText(result.stdout or "")
-        if result.returncode == 0:
-            self._log.appendPlainText("✓ Installation complete. Restart Nexus.")
+        if self._install_worker and self._install_worker.isRunning():
+            return
+        if hasattr(self, "_btn_install_deps"):
+            self._btn_install_deps.setEnabled(False)
+        self._log.appendPlainText("Installing training dependencies (this may take a few minutes)...")
+        self._install_worker = _InstallDepsWorker(self)
+        self._install_worker.done.connect(self._on_deps_installed)
+        self._install_worker.start()
+
+    def _on_deps_installed(self, rc: int, out: str, err: str):
+        if hasattr(self, "_btn_install_deps"):
+            self._btn_install_deps.setEnabled(True)
+        if out:
+            self._log.appendPlainText(out)
+        if rc == 0:
+            self._log.appendPlainText("Installation complete. Restart Nexus to enable training.")
         else:
-            self._log.appendPlainText(f"✗ Error:\n{result.stderr}")
+            self._log.appendPlainText(f"Install failed:\n{err}")
 
     def _start_training(self):
         if not self._dataset_path or not self._dataset_path.exists():
-            QMessageBox.warning(self, "No data", "Prepare training data first (tab 1).")
+            QMessageBox.warning(self, "No data", "Prepare training data first (Tab 1).")
             return
         config = FinetuneConfig(
             base_model=self._base_model.text().strip(),
@@ -249,6 +286,6 @@ class FinetunePanel(QWidget):
         self._btn_stop.setVisible(False)
         if success:
             self._progress.setValue(100)
-            self._status_label.setText(f"✓ Training complete — adapter saved to {path_or_error}")
+            self._status_label.setText(f"Training complete - adapter saved to {path_or_error}")
         else:
-            self._status_label.setText(f"✗ {path_or_error}")
+            self._status_label.setText(f"Error: {path_or_error}")

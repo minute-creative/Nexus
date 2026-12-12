@@ -4,6 +4,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+
+def default_models_dir() -> Path:
+    return Path.home() / ".nexus" / "models"
+
 FEATURED_MODELS = [
     {
         "name": "Qwen3-8B Q4_K_M (recommended)",
@@ -122,8 +126,16 @@ class DownloadWorker(QThread):
                         elapsed = time.time() - start
                         speed = downloaded / max(elapsed, 0.1)
                         pct = int(downloaded / max(total, 1) * 100) if total else 0
-                        speed_str = f"{speed / (1024*1024):.1f} MB/s"
-                        self.progress.emit(pct, speed_str)
+                        mb_done = downloaded / (1024 * 1024)
+                        mb_tot = total / (1024 * 1024)
+                        parts = [f"{speed / (1024*1024):.1f} MB/s"]
+                        if total > 0:
+                            parts.insert(0, f"{mb_done:.0f}/{mb_tot:.0f} MB")
+                            if speed > 0:
+                                rem = int((total - downloaded) / speed)
+                                m, s = divmod(rem, 60)
+                                parts.append(f"{m}m {s:02d}s left")
+                        self.progress.emit(pct, "  ·  ".join(parts))
 
             tmp_path.rename(dest)
             self.finished.emit(str(dest))
