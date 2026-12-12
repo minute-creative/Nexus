@@ -91,6 +91,44 @@ class _ModelHashWorker(QThread):
             self.done.emit(self._path, "unavailable")
 
 
+class _EndpointTestWorker(QThread):
+    done = Signal(str, bool)
+
+    def __init__(self, port: int, api_key: str, parent=None):
+        super().__init__(parent)
+        self._port = port
+        self._api_key = api_key
+
+    def run(self):
+        import time
+        import httpx
+
+        url = f"http://127.0.0.1:{self._port}/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+        payload = {
+            "model": "nexus-local",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 8,
+            "stream": False,
+        }
+        t0 = time.monotonic()
+        try:
+            r = httpx.post(url, json=payload, headers=headers, timeout=10.0)
+            ms = int((time.monotonic() - t0) * 1000)
+            if r.status_code == 200:
+                self.done.emit(f"OK ({ms} ms)", True)
+            elif r.status_code == 503:
+                self.done.emit(f"Server reachable ({ms} ms), but no model loaded (503).", False)
+            elif r.status_code in (401, 403):
+                self.done.emit(f"Auth error ({r.status_code}) — check API key.", False)
+            else:
+                self.done.emit(f"HTTP {r.status_code}: {r.text[:80]}", False)
+        except httpx.ConnectError:
+            self.done.emit("Server not running", False)
+        except Exception as e:
+            self.done.emit(f"Error: {e}", False)
+
+
 class _EmbedInstallWorker(QThread):
     done = Signal(str, bool)
 
@@ -275,6 +313,7 @@ class SettingsDialog(QDialog):
         self._tune_worker = None
         self._embed_worker = None
         self._hash_worker = None
+        self._test_worker = None
         self._pinned_hashes: dict[str, str] = {}
         self._adv_tabs = {"API Server", "Sync", "Audit Log", "Embeddings", "Agent", "License"}
         self._setup_ui()
@@ -607,9 +646,35 @@ class SettingsDialog(QDialog):
         fl.addRow("API Key:", self.api_key_edit)
         layout.addWidget(grp)
 
-        info = QLabel(f"API base URL: http://localhost:{self.api_port.value()}/v1")
-        info.setProperty("class", "muted")
-        layout.addWidget(info)
+        self._api_url_lbl = QLabel(f"API base URL: http://localhost:{self.api_port.value()}/v1")
+        self._api_url_lbl.setProperty("class", "muted")
+        self.api_port.valueChanged.connect(
+            lambda p: self._api_url_lbl.setText(f"API base URL: http://localhost:{p}/v1")
+        )
+        layout.addWidget(self._api_url_lbl)
+
+        test_row = QHBoxLayout()
+        self._btn_test_api = QPushButton("Test endpoint")
+        self._btn_test_api.clicked.connect(self._test_api_endpoint)
+        test_row.addWidget(self._btn_test_api)
+        self._api_test_status = QLabel("")
+        self._api_test_status.setProperty("class", "muted")
+        test_row.addWidget(self._api_test_status, 1)
+        layout.addLayout(test_row)
+
+        integ_grp = QGroupBox("Works with Nexus — Copy Tool Config")
+        il = QHBoxLayout(integ_grp)
+        for tool_key, label in [
+            ("continue", "Copy Continue.dev"),
+            ("obsidian", "Copy Obsidian"),
+            ("openwebui", "Copy Open WebUI"),
+            ("generic", "Copy Generic"),
+        ]:
+            btn_cp = QPushButton(label)
+            btn_cp.setProperty("class", "chip")
+            btn_cp.clicked.connect(lambda _=False, tk=tool_key: self._copy_integration_config(tk))
+            il.addWidget(btn_cp)
+        layout.addWidget(integ_grp)
 
         web_grp = QGroupBox("Local Web UI")
         wl = QVBoxLayout(web_grp)
@@ -642,6 +707,60 @@ class SettingsDialog(QDialog):
         self._sm.set("api_server.api_key", self.api_key_edit.text())
         self._sm.set("web_ui.lan_enabled", self.web_lan_enabled.isChecked())
         self.api_server_toggled.emit(enabled, port)
+
+    def _copy_integration_config(self, tool_key: str):
+        import json
+        from PySide6.QtWidgets import QApplication
+
+        port = self.api_port.value()
+        key = self.api_key_edit.text().strip() or "nexus-local"
+        base = f"http://localhost:{port}/v1"
+        if tool_key == "continue":
+            txt = json.dumps(
+                {
+                    "models": [
+                        {
+                            "title": "Nexus Local",
+                            "provider": "openai",
+                            "model": "nexus-local",
+                            "apiBase": base,
+                            "apiKey": key,
+                        }
+                    ]
+                },
+                indent=2,
+            )
+        elif tool_key == "obsidian":
+            txt = f"Base URL: {base}\nModel: nexus-local\nAPI Key: {key}"
+        elif tool_key == "openwebui":
+            txt = f"OPENAI_API_BASE_URL={base}\nOPENAI_API_KEY={key}"
+        else:
+            txt = json.dumps({"base_url": base, "api_key": key, "model": "nexus-local"}, indent=2)
+        QApplication.clipboard().setText(txt)
+        self._api_test_status.setText(f"Copied {tool_key} config to clipboard.")
+        self._api_test_status.setProperty("class", "status-ok")
+        self._api_test_status.style().unpolish(self._api_test_status)
+        self._api_test_status.style().polish(self._api_test_status)
+
+    def _test_api_endpoint(self):
+        if self._test_worker and self._test_worker.isRunning():
+            return
+        self._btn_test_api.setEnabled(False)
+        self._api_test_status.setText("Testing...")
+        self._test_worker = _EndpointTestWorker(
+            self.api_port.value(),
+            self.api_key_edit.text().strip(),
+            self,
+        )
+        self._test_worker.done.connect(self._on_api_test_done)
+        self._test_worker.start()
+
+    def _on_api_test_done(self, msg: str, ok: bool):
+        self._btn_test_api.setEnabled(True)
+        self._api_test_status.setText(msg)
+        self._api_test_status.setProperty("class", "status-ok" if ok else "status-err")
+        self._api_test_status.style().unpolish(self._api_test_status)
+        self._api_test_status.style().polish(self._api_test_status)
 
     def _build_mcp_tab(self):
         w = QWidget()
