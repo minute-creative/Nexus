@@ -1,49 +1,144 @@
+"""Main chat surface: welcome screen, markdown stream, async KV/inference, composer."""
 import base64
+import json
+import os
 import re
+import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QScrollArea, QPlainTextEdit, QTextBrowser, QSizePolicy,
-    QFileDialog, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
-    QApplication, QProgressBar, QFrame, QGraphicsDropShadowEffect,
-    QLineEdit,
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    QThread,
+    QTimer,
+    Qt,
+    Signal,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QTimer, QPoint, QPropertyAnimation, QEasingCurve, QThread
-from PySide6.QtGui import QKeyEvent, QFont, QPixmap, QDragEnterEvent, QDropEvent, QColor
+from PySide6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QKeyEvent,
+    QKeySequence,
+    QPixmap,
+    QShortcut,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTextBrowser,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
-from backend.model_manager import InferenceWorker, apply_thinking_mode, THINKING_MODES
 from backend.context_manager import ContextManager
+from backend.model_manager import InferenceWorker, THINKING_MODES, apply_thinking_mode
+from backend.persona_engine import extract_facts_prompt, inject_into_messages, parse_extracted_facts, should_extract
 from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
-from backend.persona_engine import inject_into_messages, extract_facts_prompt, parse_extracted_facts, should_extract
 from backend.win_notifications import send_toast, should_notify
 
-# ── Syntax highlighting ─────────────────────────────────────────────────────
+# ── Syntax highlighting (single-pass tokenizer) ──────────────────────────────
 
-_LANG_KW = {
-    "python": r"\b(def|class|import|from|return|if|elif|else|for|while|try|except|finally|with|as|pass|break|continue|lambda|yield|async|await|True|False|None|and|or|not|in|is)\b",
-    "javascript": r"\b(function|const|let|var|return|if|else|for|while|try|catch|finally|class|import|export|from|async|await|new|this|typeof|instanceof|true|false|null|undefined)\b",
-    "typescript": r"\b(function|const|let|var|return|if|else|for|while|try|catch|finally|class|import|export|from|async|await|new|this|typeof|interface|type|enum|true|false|null|undefined)\b",
-    "bash": r"\b(if|then|else|fi|for|do|done|while|case|esac|function|return|echo|export|source|cd|ls|mkdir|rm|cp|mv)\b",
+_CLR = {
+    "keyword": "#c792ea",
+    "string": "#c3e88d",
+    "comment": "#6b7280",
+    "number": "#f78c6c",
 }
-_CLR = {"keyword": "#c792ea", "string": "#c3e88d", "comment": "#546e7a", "number": "#f78c6c"}
+
+_KW_MAP = {
+    "python": (
+        "def", "class", "import", "from", "return", "if", "elif", "else",
+        "for", "while", "try", "except", "finally", "with", "as", "pass",
+        "break", "continue", "lambda", "yield", "async", "await", "True",
+        "False", "None", "and", "or", "not", "in", "is",
+    ),
+    "javascript": (
+        "function", "const", "let", "var", "return", "if", "else", "for",
+        "while", "try", "catch", "finally", "class", "import", "export",
+        "from", "async", "await", "new", "this", "typeof", "instanceof",
+        "true", "false", "null", "undefined",
+    ),
+    "typescript": (
+        "function", "const", "let", "var", "return", "if", "else", "for",
+        "while", "try", "catch", "finally", "class", "import", "export",
+        "from", "async", "await", "new", "this", "typeof", "interface",
+        "type", "enum", "true", "false", "null", "undefined",
+    ),
+    "bash": (
+        "if", "then", "else", "fi", "for", "do", "done", "while", "case",
+        "esac", "function", "return", "echo", "export", "source", "cd",
+        "ls", "mkdir", "rm", "cp", "mv",
+    ),
+}
+
+_KW_SETS = {k: set(v) for k, v in _KW_MAP.items()}
+_RE_TOKEN_HASH = re.compile(
+    r'(?P<comment>#[^\n]*)'
+    r'|(?P<dstr>"(?:[^"\\]|\\.)*")'
+    r"|(?P<sstr>'(?:[^'\\]|\\.)*')"
+    r'|(?P<num>\b\d+(?:\.\d+)?\b)'
+    r'|(?P<ident>\b[A-Za-z_][A-Za-z0-9_]*\b)'
+)
+_RE_TOKEN_SLASH = re.compile(
+    r'(?P<block_comment>/\*.*?\*/)'
+    r'|(?P<comment>//[^\n]*)'
+    r'|(?P<dstr>"(?:[^"\\]|\\.)*")'
+    r"|(?P<sstr>'(?:[^'\\]|\\.)*')"
+    r'|(?P<num>\b\d+(?:\.\d+)?\b)'
+    r'|(?P<ident>\b[A-Za-z_][A-Za-z0-9_]*\b)',
+    re.DOTALL,
+)
+_RE_TOKEN_GENERIC = re.compile(
+    r'(?P<dstr>"(?:[^"\\]|\\.)*")'
+    r"|(?P<sstr>'(?:[^'\\]|\\.)*')"
+    r'|(?P<num>\b\d+(?:\.\d+)?\b)'
+    r'|(?P<ident>\b[A-Za-z_][A-Za-z0-9_]*\b)'
+)
 
 
 def _highlight(code: str, lang: str) -> str:
     lang = lang.lower().strip()
     h = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    kw_set = _KW_SETS.get(lang, set())
     if lang in ("python", "bash", ""):
-        h = re.sub(r"(#[^\n]*)", f'<span style="color:{_CLR["comment"]}">\\1</span>', h)
-    if lang in ("javascript", "typescript", "java", "c", "cpp", "go"):
-        h = re.sub(r"(//[^\n]*)", f'<span style="color:{_CLR["comment"]}">\\1</span>', h)
-        h = re.sub(r"(/\*.*?\*/)", f'<span style="color:{_CLR["comment"]}">\\1</span>', h, flags=re.DOTALL)
-    h = re.sub(r'("(?:[^"\\]|\\.)*")', f'<span style="color:{_CLR["string"]}">\\1</span>', h)
-    h = re.sub(r"('(?:[^'\\]|\\.)*')", f'<span style="color:{_CLR["string"]}">\\1</span>', h)
-    h = re.sub(r"\b(\d+\.?\d*)\b", f'<span style="color:{_CLR["number"]}">\\1</span>', h)
-    kw = _LANG_KW.get(lang, "")
-    if kw:
-        h = re.sub(kw, f'<span style="color:{_CLR["keyword"]};font-weight:bold">\\1</span>', h)
+        pat = _RE_TOKEN_HASH
+    elif lang in ("javascript", "typescript", "java", "c", "cpp", "go", "rust"):
+        pat = _RE_TOKEN_SLASH
+    else:
+        pat = _RE_TOKEN_GENERIC
+
+    def _repl(m):
+        kind = m.lastgroup
+        txt = m.group(0)
+        if kind in ("comment", "block_comment"):
+            return f'<span style="color:{_CLR["comment"]}">{txt}</span>'
+        if kind in ("dstr", "sstr"):
+            return f'<span style="color:{_CLR["string"]}">{txt}</span>'
+        if kind == "num":
+            return f'<span style="color:{_CLR["number"]}">{txt}</span>'
+        if kind == "ident" and txt in kw_set:
+            return f'<span style="color:{_CLR["keyword"]};font-weight:bold">{txt}</span>'
+        return txt
+
+    h = pat.sub(_repl, h)
     return h.replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
 
 
@@ -69,24 +164,27 @@ def _md_to_html(text: str) -> str:
     def _code_block(m):
         lang, code = m.group(1) or "", m.group(2)
         hl = _highlight(code, lang)
-        lb = f'<span style="color:#546e7a;font-size:11px">{lang}</span>' if lang else ""
+        lb = f'<span style="color:#8e8e9a;font-size:11px">{lang}</span>' if lang else ""
         return (
-            f'<div style="background:#0d1117;border:1px solid #27272a;border-radius:8px;margin:8px 0;padding:0">'
+            '<div style="background:#0d1117;border:1px solid #27272a;border-radius:8px;margin:8px 0;padding:0">'
             f'<div style="padding:4px 12px;border-bottom:1px solid #1f1f23">{lb}</div>'
-            f'<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',Consolas,monospace;font-size:13px;'
+            '<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',Consolas,monospace;font-size:13px;'
             f'line-height:1.5;overflow-x:auto;white-space:pre-wrap">{hl}</pre></div>'
         )
+
     text = _RE_CODE_BLOCK.sub(_code_block, text)
     text = _RE_INLINE_CODE.sub(
         r'<code style="background:#1e1e2e;border:1px solid #27272a;border-radius:3px;'
-        r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#c3e88d">\1</code>', text)
+        r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#c3e88d">\1</code>',
+        text,
+    )
     text = _RE_BOLD_ITALIC.sub(r"<b><em>\1</em></b>", text)
     text = _RE_BOLD.sub(r"<b>\1</b>", text)
     text = _RE_ITALIC.sub(r"<em>\1</em>", text)
     text = _RE_H3.sub(r'<h3 style="margin:12px 0 4px">\1</h3>', text)
     text = _RE_H2.sub(r'<h2 style="margin:14px 0 6px">\1</h2>', text)
     text = _RE_H1.sub(r'<h1 style="margin:16px 0 8px">\1</h1>', text)
-    text = _RE_HR.sub(r'<hr style="border:none;border-top:1px solid #27272a;margin:12px 0">', text)
+    text = _RE_HR.sub('<hr style="border:none;border-top:1px solid #27272a;margin:12px 0">', text)
 
     def _table(m):
         rows = m.group(0).strip().split("\n")
@@ -96,22 +194,32 @@ def _md_to_html(text: str) -> str:
                 continue
             cells = [c.strip() for c in row.strip().strip("|").split("|")]
             tag = "th" if i == 0 else "td"
-            st = 'background:#18181b;font-weight:600' if i == 0 else 'background:#0d0d0f'
+            st = "background:#18181b;font-weight:600" if i == 0 else "background:#0d0d0f"
             style = f'style="border:1px solid #27272a;padding:6px 12px;text-align:left;{st}"'
             html += "<tr>" + "".join(f"<{tag} {style}>{c}</{tag}>" for c in cells) + "</tr>"
         return html + "</table>"
+
     text = _RE_TABLE.sub(_table, text)
 
     def _ul(m):
         items = _RE_UL_ITEMS.findall(m.group(0))
-        return '<ul style="margin:4px 0;padding-left:20px">' + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ul>"
+        return (
+            '<ul style="margin:4px 0;padding-left:20px">'
+            + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items)
+            + "</ul>"
+        )
+
     text = _RE_UL.sub(_ul, text)
 
     def _ol(m):
         items = _RE_OL_ITEMS.findall(m.group(0))
-        return '<ol style="margin:4px 0;padding-left:20px">' + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items) + "</ol>"
-    text = _RE_OL.sub(_ol, text)
+        return (
+            '<ol style="margin:4px 0;padding-left:20px">'
+            + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items)
+            + "</ol>"
+        )
 
+    text = _RE_OL.sub(_ol, text)
     text = _RE_DOUBLE_NL.sub("</p><p>", text)
     text = text.replace("\n", "<br>")
     return f'<p style="margin:0;line-height:1.6">{text}</p>'
@@ -120,10 +228,10 @@ def _md_to_html(text: str) -> str:
 # ── Effort / model popover ───────────────────────────────────────────────────
 
 _EFFORT_LEVELS = [
-    ("low", "Low", "Faster responses, less thorough"),
-    ("medium", "Medium", "Balanced speed and quality"),
-    ("high", "High", "More thorough responses (Recommended)"),
-    ("max", "Max", "Maximum reasoning depth"),
+    ("low", "Quick", "Fastest answers"),
+    ("medium", "Balanced", "Good speed and depth"),
+    ("high", "Thorough", "Recommended default depth"),
+    ("max", "Deep", "Maximum thinking depth"),
 ]
 
 
@@ -132,10 +240,7 @@ class _PopoverMenu(QFrame):
 
     def __init__(self, parent=None):
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setStyleSheet(
-            "QFrame{background:#18181b;border:1px solid #27272a;border-radius:12px}"
-        )
+        self.setProperty("class", "popover")
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(24)
         shadow.setOffset(0, 4)
@@ -151,27 +256,19 @@ class _PopoverMenu(QFrame):
 class _PickerOption(QPushButton):
     def __init__(self, label: str, desc: str = "", checked: bool = False, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(40)
+        self.setProperty("class", "nav-item")
+        self.setFixedHeight(38)
         self.setCursor(Qt.PointingHandCursor)
         self._label = label
         self._desc = desc
         self._checked = checked
         self._update_text()
-        self.setStyleSheet("""
-            QPushButton {
-                text-align: left; padding: 6px 14px; border: none;
-                background: transparent; font-size: 13px; color: #e4e4e7;
-            }
-            QPushButton:hover { background: #27272a; }
-        """)
 
     def _update_text(self):
-        check = "  ✓" if self._checked else ""
+        check = "  [Active]" if self._checked else ""
+        self.setText(f"{self._label}{check}")
         if self._desc:
-            self.setText(f"{self._label}")
             self.setToolTip(self._desc)
-        else:
-            self.setText(f"{self._label}{check}")
 
     def set_checked(self, checked: bool):
         self._checked = checked
@@ -184,16 +281,15 @@ class ModelEffortPopover(_PopoverMenu):
 
     def __init__(self, models: list, current_model: str, current_effort: str, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(300)
+        self.setFixedWidth(310)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 12, 8, 12)
-        layout.setSpacing(2)
+        layout.setContentsMargins(10, 12, 10, 12)
+        layout.setSpacing(4)
 
         if models:
-            lbl = QLabel("Model")
-            lbl.setStyleSheet("font-size:11px;color:#71717a;padding:4px 14px 2px;font-weight:600")
+            lbl = QLabel("AI MODEL")
+            lbl.setProperty("class", "section-title")
             layout.addWidget(lbl)
-
             for m in models:
                 btn = _PickerOption(m, checked=(m == current_model))
                 btn.clicked.connect(lambda _, name=m: self._pick_model(name))
@@ -201,22 +297,20 @@ class ModelEffortPopover(_PopoverMenu):
 
             sep = QFrame()
             sep.setFrameShape(QFrame.HLine)
-            sep.setStyleSheet("background:#27272a;max-height:1px;margin:6px 10px")
             layout.addWidget(sep)
 
-        lbl_e = QLabel("Effort")
-        lbl_e.setStyleSheet("font-size:11px;color:#71717a;padding:4px 14px 2px;font-weight:600")
+        lbl_e = QLabel("RESPONSE DEPTH")
+        lbl_e.setProperty("class", "section-title")
         layout.addWidget(lbl_e)
 
-        desc = QLabel("Higher effort means more thorough responses,\nbut takes longer.")
-        desc.setStyleSheet("font-size:11px;color:#52525b;padding:0 14px 4px")
+        desc = QLabel("Deeper thinking gives more careful answers but takes slightly longer.")
+        desc.setProperty("class", "muted")
         desc.setWordWrap(True)
         layout.addWidget(desc)
 
         self._effort_btns = {}
         for key, label, tip in _EFFORT_LEVELS:
-            suffix = "  (Recommended)" if key == "high" else ""
-            btn = _PickerOption(f"{label}{suffix}", tip, checked=(key == current_effort))
+            btn = _PickerOption(label, tip, checked=(key == current_effort))
             btn.clicked.connect(lambda _, k=key: self._pick_effort(k))
             self._effort_btns[key] = btn
             layout.addWidget(btn)
@@ -247,16 +341,10 @@ class ModelEffortPicker(QWidget):
         layout.setSpacing(6)
 
         self._btn = QPushButton()
+        self._btn.setProperty("class", "chip")
         self._btn.setCursor(Qt.PointingHandCursor)
         self._btn.setFixedHeight(32)
-        self._btn.setStyleSheet("""
-            QPushButton {
-                font-size: 12px; color: #a1a1aa; background: #111113;
-                border: 1px solid #27272a; border-radius: 8px;
-                padding: 4px 12px; text-align: left;
-            }
-            QPushButton:hover { background: #1a1a1f; border-color: #3f3f46; color: #f4f4f5; }
-        """)
+        self._btn.setAccessibleName("Choose AI model and response depth")
         self._btn.clicked.connect(self._show_popover)
         layout.addWidget(self._btn)
         layout.addStretch()
@@ -264,9 +352,14 @@ class ModelEffortPicker(QWidget):
 
     def _update_label(self):
         model = self._current_model or "No model"
-        effort_names = {"low": "Low", "medium": "Medium", "high": "High", "max": "Max"}
-        eff = effort_names.get(self._current_effort, "High")
-        self._btn.setText(f"  {model}  ·  Effort: {eff}  ▾")
+        effort_names = {
+            "low": "Quick",
+            "medium": "Balanced",
+            "high": "Thorough",
+            "max": "Deep",
+        }
+        eff = effort_names.get(self._current_effort, "Thorough")
+        self._btn.setText(f"{model}  |  Depth: {eff}")
 
     def set_model(self, name: str):
         self._current_model = name
@@ -301,7 +394,6 @@ class ModelEffortPicker(QWidget):
         self.effort_changed.emit(key)
 
 
-# ThinkingBar kept as thin wrapper for backward compatibility
 class ThinkingBar(ModelEffortPicker):
     mode_changed = Signal(str)
 
@@ -322,15 +414,15 @@ class ThinkingBar(ModelEffortPicker):
 class ToolApprovalDialog(QDialog):
     def __init__(self, server: str, tool: str, args: dict, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("MCP Tool Call Approval")
+        self.setWindowTitle("Tool Permission")
         self.resize(480, 300)
         v = QVBoxLayout(self)
-        v.addWidget(QLabel(f"<b>{server}</b> wants to call: <code>{tool}</code>"))
-        import json
+        v.setSpacing(10)
+        v.addWidget(QLabel(f"Tool provider <b>{server}</b> wants to run: <code>{tool}</code>"))
         body = QTextEdit()
         body.setReadOnly(True)
         body.setPlainText(json.dumps(args, indent=2))
-        body.setStyleSheet("background:#111113;color:#f4f4f5;font-family:Consolas;font-size:12px;border-radius:6px")
+        body.setProperty("class", "mono")
         v.addWidget(body)
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         btns.button(QDialogButtonBox.Ok).setText("Allow")
@@ -345,13 +437,14 @@ class ToolApprovalDialog(QDialog):
 class SystemPromptDialog(QDialog):
     def __init__(self, current: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("System Prompt")
+        self.setWindowTitle("Chat Instructions")
         self.resize(500, 320)
         v = QVBoxLayout(self)
-        v.addWidget(QLabel("System prompt for this conversation:"))
+        v.setSpacing(8)
+        v.addWidget(QLabel("Custom instructions for this conversation:"))
         self._edit = QTextEdit()
         self._edit.setPlainText(current)
-        self._edit.setPlaceholderText("Leave blank for default…")
+        self._edit.setPlaceholderText("Leave blank for default instructions...")
         v.addWidget(self._edit)
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         btns.accepted.connect(self.accept)
@@ -364,141 +457,179 @@ class SystemPromptDialog(QDialog):
 
 # ── Message bubble ────────────────────────────────────────────────────────────
 
-class MessageBubble(QWidget):
-    edit_requested = Signal(str, int)   # text, message_index
-    regenerate_requested = Signal(int)  # message_index
-    speak_requested = Signal(str)       # full_text
-    transform_requested = Signal(str, str)  # action, full_text
+class MessageBubble(QFrame):
+    edit_requested = Signal(str, int)
+    regenerate_requested = Signal(int)
+    speak_requested = Signal(str)
+    transform_requested = Signal(str, str)
 
     def __init__(self, role: str, msg_index: int = -1, parent=None):
         super().__init__(parent)
         self.role = role
         self.msg_index = msg_index
-        self._full_text = ""
-        self._think_text = ""
+        self._text_parts: list[str] = []
+        self._think_parts: list[str] = []
+        self._pending_render = False
+        self._pending_think_render = False
         self._setup_ui()
 
+    @property
+    def _full_text(self) -> str:
+        return "".join(self._text_parts)
+
+    @_full_text.setter
+    def _full_text(self, value: str):
+        self._text_parts = [value] if value else []
+
+    @property
+    def _think_text(self) -> str:
+        return "".join(self._think_parts)
+
     def _setup_ui(self):
+        self.setProperty("class", "bubble-user" if self.role == "user" else "bubble-ai")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(6)
 
         hdr = QHBoxLayout()
+        hdr.setSpacing(6)
         role_label = QLabel("You" if self.role == "user" else "Nexus")
-        role_label.setStyleSheet(
-            f"font-size:12px;font-weight:600;color:{'#a78bfa' if self.role != 'user' else '#60a5fa'}"
-        )
+        role_label.setProperty("class", "role-user" if self.role == "user" else "role-ai")
         hdr.addWidget(role_label)
         hdr.addStretch()
 
-        btn_style = "font-size:11px;color:#52525b;background:transparent;border:none;padding:0 4px"
-
         if self.role == "user":
-            btn_edit = QPushButton("✎ Edit")
-            btn_edit.setFixedHeight(22)
-            btn_edit.setStyleSheet(btn_style)
+            btn_edit = QPushButton("Edit")
+            btn_edit.setProperty("class", "ghost")
+            btn_edit.setFixedHeight(24)
+            btn_edit.setAccessibleName("Edit this message")
             btn_edit.setCursor(Qt.PointingHandCursor)
             btn_edit.clicked.connect(lambda: self.edit_requested.emit(self._full_text, self.msg_index))
             hdr.addWidget(btn_edit)
 
         if self.role == "assistant":
-            btn_regen = QPushButton("↻ Retry")
-            btn_regen.setFixedHeight(22)
-            btn_regen.setStyleSheet(btn_style)
+            btn_regen = QPushButton("Retry")
+            btn_regen.setProperty("class", "ghost")
+            btn_regen.setFixedHeight(24)
+            btn_regen.setAccessibleName("Regenerate reply")
             btn_regen.setCursor(Qt.PointingHandCursor)
             btn_regen.clicked.connect(lambda: self.regenerate_requested.emit(self.msg_index))
             hdr.addWidget(btn_regen)
 
-            btn_copy = QPushButton("⎘ Copy")
-            btn_copy.setFixedHeight(22)
-            btn_copy.setStyleSheet(btn_style)
+            btn_copy = QPushButton("Copy")
+            btn_copy.setProperty("class", "ghost")
+            btn_copy.setFixedHeight(24)
+            btn_copy.setAccessibleName("Copy reply text")
             btn_copy.setCursor(Qt.PointingHandCursor)
             btn_copy.clicked.connect(self._copy)
             hdr.addWidget(btn_copy)
 
-            self.btn_speak = QPushButton("🔊")
-            self.btn_speak.setFixedHeight(22)
+            self.btn_speak = QPushButton("Read")
+            self.btn_speak.setProperty("class", "ghost")
+            self.btn_speak.setFixedHeight(24)
             self.btn_speak.setToolTip("Read aloud")
-            self.btn_speak.setStyleSheet(btn_style)
+            self.btn_speak.setAccessibleName("Read reply aloud")
             self.btn_speak.setCursor(Qt.PointingHandCursor)
             self.btn_speak.clicked.connect(lambda: self.speak_requested.emit(self._full_text))
             hdr.addWidget(self.btn_speak)
 
-            for action_key, action_label in [("shorter", "⌃ Shorter"), ("longer", "⌄ Longer"), ("continue", "→ Continue")]:
+            for action_key, action_label in [
+                ("shorter", "Shorter"),
+                ("longer", "More detail"),
+                ("continue", "Continue"),
+            ]:
                 btn = QPushButton(action_label)
-                btn.setFixedHeight(22)
-                btn.setStyleSheet(btn_style)
+                btn.setProperty("class", "ghost")
+                btn.setFixedHeight(24)
                 btn.setCursor(Qt.PointingHandCursor)
-                btn.clicked.connect(lambda checked=False, k=action_key: self.transform_requested.emit(k, self._full_text))
+                btn.clicked.connect(
+                    lambda checked=False, k=action_key: self.transform_requested.emit(k, self._full_text)
+                )
                 hdr.addWidget(btn)
         layout.addLayout(hdr)
 
-        # Thinking collapsible
+        # Collapsible thinking notes
         self.think_container = QWidget()
         tl = QVBoxLayout(self.think_container)
         tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(2)
-        self.btn_think = QPushButton("▶ Show thinking")
-        self.btn_think.setStyleSheet("font-size:11px;color:#71717a;background:transparent;border:none;text-align:left;padding:0")
+        tl.setSpacing(4)
+        self.btn_think = QPushButton("> Show reasoning")
+        self.btn_think.setProperty("class", "think-toggle")
         self.btn_think.setCheckable(True)
+        self.btn_think.setAccessibleName("Toggle assistant reasoning notes")
+        self.btn_think.setCursor(Qt.PointingHandCursor)
         self.btn_think.clicked.connect(self._toggle_think)
         tl.addWidget(self.btn_think)
+
         self.think_browser = QTextBrowser()
-        self.think_browser.setStyleSheet(
-            "background:#111113;border:1px solid #27272a;border-radius:6px;color:#71717a;font-size:12px;padding:8px;font-style:italic"
-        )
+        self.think_browser.setProperty("class", "think-box")
         self.think_browser.setVisible(False)
         self.think_browser.setMaximumHeight(200)
         tl.addWidget(self.think_browser)
         self.think_container.setVisible(False)
         layout.addWidget(self.think_container)
 
-        # Image preview (for user messages with attachments)
         self.img_label = QLabel()
         self.img_label.setVisible(False)
         layout.addWidget(self.img_label)
 
         self.content = QTextBrowser()
         self.content.setOpenExternalLinks(True)
-        self.content.setStyleSheet("background:transparent;border:none;color:#f4f4f5;")
+        self.content.setStyleSheet("background:transparent;border:none;")
         self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         layout.addWidget(self.content)
 
-        self.setStyleSheet(f"background:{'#1e1e24' if self.role == 'user' else '#111113'};border-radius:10px")
-
     def _toggle_think(self, checked: bool):
         self.think_browser.setVisible(checked)
-        self.btn_think.setText("▼ Hide thinking" if checked else "▶ Show thinking")
+        self.btn_think.setText("v Hide reasoning" if checked else "> Show reasoning")
 
     def _copy(self):
         QApplication.clipboard().setText(self._full_text)
 
-    def set_full_text(self, text: str):
-        self._full_text = text
-        self.content.setHtml(_md_to_html(text))
-
-    def append_text(self, token: str):
-        self._full_text += token
-        self._pending_render = True
-        if not hasattr(self, '_render_timer'):
-            from PySide6.QtCore import QTimer
+    def _ensure_render_timer(self):
+        if not hasattr(self, "_render_timer"):
             self._render_timer = QTimer(self)
             self._render_timer.setInterval(50)
             self._render_timer.timeout.connect(self._flush_render)
+
+    def set_full_text(self, text: str):
+        self._text_parts = [text] if text else []
+        self.content.setHtml(_md_to_html(self._full_text))
+
+    def append_text(self, token: str):
+        self._text_parts.append(token)
+        self._pending_render = True
+        self._ensure_render_timer()
         if not self._render_timer.isActive():
             self._render_timer.start()
 
+    def flush_render(self):
+        self._flush_render()
+
     def _flush_render(self):
-        if hasattr(self, '_pending_render') and self._pending_render:
+        if self._pending_render:
             self.content.setHtml(_md_to_html(self._full_text))
             self._pending_render = False
-        if hasattr(self, '_render_timer'):
+        if self._pending_think_render:
+            self.think_browser.setPlainText(self._think_text)
+            self._pending_think_render = False
+        if hasattr(self, "_render_timer"):
             self._render_timer.stop()
 
     def append_think(self, token: str):
-        self._think_text += token
+        self._think_parts.append(token)
         self.think_container.setVisible(True)
-        self.think_browser.setPlainText(self._think_text)
+        self._pending_think_render = True
+        self._ensure_render_timer()
+        if not self._render_timer.isActive():
+            self._render_timer.start()
+
+    def set_think_text(self, text: str):
+        if not text:
+            return
+        self._think_parts = [text]
+        self.think_container.setVisible(True)
+        self.think_browser.setPlainText(text)
 
     def set_image(self, path: str):
         pix = QPixmap(path)
@@ -507,13 +638,18 @@ class MessageBubble(QWidget):
             self.img_label.setPixmap(pix)
             self.img_label.setVisible(True)
 
+    def set_image_bytes(self, data: bytes):
+        pix = QPixmap()
+        if pix.loadFromData(data):
+            pix = pix.scaledToWidth(360, Qt.SmoothTransformation)
+            self.img_label.setPixmap(pix)
+            self.img_label.setVisible(True)
 
-# ── Chat input with drag & drop support ───────────────────────────────────────
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
-# ── Auto-title worker ────────────────────────────────────────────────────────
+# ── Background workers ────────────────────────────────────────────────────────
 
 class AutoTitleWorker(QThread):
     title_ready = Signal(str)
@@ -527,7 +663,10 @@ class AutoTitleWorker(QThread):
         try:
             snippet = [m for m in self._messages[:6] if m.get("role") in ("user", "assistant")]
             prompt = [
-                {"role": "system", "content": "You are a title generator. Reply with ONLY a short title of 3-6 words. No punctuation at the end. No quotes."},
+                {
+                    "role": "system",
+                    "content": "You are a title generator. Reply with ONLY a short title of 3-6 words. No punctuation at the end. No quotes.",
+                },
             ] + snippet + [
                 {"role": "user", "content": "Title for this conversation (3-6 words, no punctuation):"}
             ]
@@ -540,6 +679,122 @@ class AutoTitleWorker(QThread):
             pass
 
 
+class _PrepareTurnWorker(QThread):
+    """Encodes image attachments, compresses context, and loads KV off the UI thread."""
+
+    ready = Signal(list, dict, list, str, bool)  # prompt_msgs, user_msg, base_history, user_text, compressed
+
+    def __init__(
+        self,
+        mm,
+        cm: ContextManager,
+        sm,
+        conv_id: str,
+        branch: str,
+        history: list,
+        user_text: str,
+        pending_image: str | None,
+        memory_vault=None,
+        rag_engine=None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._mm = mm
+        self._cm = cm
+        self._sm = sm
+        self._conv_id = conv_id
+        self._branch = branch
+        self._history = list(history)
+        self._user_text = user_text
+        self._pending_image = pending_image
+        self._memory_vault = memory_vault
+        self._rag_engine = rag_engine
+
+    def run(self):
+        user_msg: dict
+        text = self._user_text
+        if self._pending_image:
+            try:
+                p = Path(self._pending_image)
+                ext = p.suffix.lower().lstrip(".")
+                mime = {
+                    "jpg": "image/jpeg",
+                    "jpeg": "image/jpeg",
+                    "png": "image/png",
+                    "gif": "image/gif",
+                    "webp": "image/webp",
+                }.get(ext, "image/png")
+                b64 = base64.b64encode(p.read_bytes()).decode()
+            except Exception:
+                mime, b64 = "image/png", ""
+            display = text or "What is in this image?"
+            user_msg = {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                    {"type": "text", "text": display},
+                ],
+            }
+        else:
+            user_msg = {"role": "user", "content": text}
+
+        base_history = self._history + [user_msg]
+        prompt_msgs = list(base_history)
+        compressed = False
+        try:
+            if self._cm.should_compress(self._mm):
+                prompt_msgs = self._cm.compress(prompt_msgs, self._mm, self._sm.all())
+                compressed = True
+        except Exception:
+            pass
+
+        # Inject persona / memory / RAG transiently for prompt only (not persisted into history)
+        persona = self._sm.get("persona.text", "")
+        persona = persona.strip() if isinstance(persona, str) else ""
+        if persona:
+            if prompt_msgs and prompt_msgs[0].get("role") == "system":
+                prompt_msgs[0] = dict(prompt_msgs[0])
+                prompt_msgs[0]["content"] = persona + "\n\n" + prompt_msgs[0]["content"]
+            else:
+                prompt_msgs = [{"role": "system", "content": persona}] + prompt_msgs
+
+        if self._memory_vault:
+            base_sys = (
+                prompt_msgs[0]["content"]
+                if prompt_msgs and prompt_msgs[0].get("role") == "system"
+                else ""
+            )
+            prompt_msgs = inject_into_messages(prompt_msgs, self._memory_vault, text, base_sys)
+
+        if self._rag_engine:
+            try:
+                prompt_msgs = self._rag_engine.build_messages(text, prompt_msgs)
+            except Exception:
+                pass
+
+        try:
+            self._cm.load_kv(self._mm, self._conv_id, self._branch)
+        except Exception:
+            pass
+
+        self.ready.emit(prompt_msgs, user_msg, base_history, text, compressed)
+
+
+class _SaveKVWorker(QThread):
+    def __init__(self, cm: ContextManager, mm, conv_id: str, branch: str, parent=None):
+        super().__init__(parent)
+        self._cm = cm
+        self._mm = mm
+        self._conv_id = conv_id
+        self._branch = branch
+
+    def run(self):
+        try:
+            self._cm.save_kv(self._mm, self._conv_id, self._branch)
+        except Exception:
+            pass
+
+
 # ── Welcome screen ──────────────────────────────────────────────────────────
 
 class WelcomeScreen(QWidget):
@@ -548,62 +803,57 @@ class WelcomeScreen(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(60, 80, 60, 40)
-        layout.setSpacing(16)
+        layout.setContentsMargins(48, 60, 48, 32)
+        layout.setSpacing(14)
 
         layout.addStretch(2)
 
         title = QLabel("Nexus")
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size:36px;font-weight:700;color:#f4f4f5;background:transparent")
+        title.setStyleSheet("font-size: 32px; font-weight: 700; background: transparent;")
         layout.addWidget(title)
 
-        sub = QLabel("Your local AI assistant. Private, fast, fully offline.")
+        sub = QLabel("Your private AI assistant on Windows. Fast, offline, under your control.")
         sub.setAlignment(Qt.AlignCenter)
-        sub.setStyleSheet("font-size:14px;color:#71717a;background:transparent")
+        sub.setProperty("class", "muted")
+        sub.setWordWrap(True)
         layout.addWidget(sub)
 
-        layout.addSpacing(24)
+        layout.addSpacing(20)
 
         suggestions = [
-            ("Write a Python function to…", "Help me write code"),
-            ("Explain this concept…", "Learn something new"),
-            ("Analyze this data…", "Data analysis"),
-            ("Draft an email to…", "Writing assistance"),
+            ("Help me write a clear email to...", "Draft an email", "Write a polite, concise message"),
+            ("Explain this topic simply: ", "Explain a topic", "Break down complex ideas clearly"),
+            ("Summarize the key takeaways from this text:\n\n", "Summarize notes", "Turn long text into bullet points"),
+            ("Help me write a Python script that ", "Write code", "Generate clean local Python scripts"),
         ]
         grid = QHBoxLayout()
         grid.setSpacing(10)
-        for prompt, label in suggestions:
-            btn = QPushButton(label)
-            btn.setFixedHeight(72)
+        for prompt, label, desc in suggestions:
+            btn = QPushButton(f"{label}\n{desc}")
+            btn.setProperty("class", "card-btn")
+            btn.setMinimumHeight(76)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet("""
-                QPushButton {
-                    background: #18181b; border: 1px solid #27272a; border-radius: 10px;
-                    color: #a1a1aa; font-size: 12px; padding: 12px;
-                    text-align: center;
-                }
-                QPushButton:hover { background: #1e1e24; border-color: #3f3f46; color: #f4f4f5; }
-            """)
+            btn.setAccessibleName(f"Starter prompt: {label}")
             btn.clicked.connect(lambda _, p=prompt: self.prompt_clicked.emit(p))
             grid.addWidget(btn)
         layout.addLayout(grid)
 
         layout.addStretch(3)
-        self.setStyleSheet("background:transparent")
 
 
 class ChatInput(QPlainTextEdit):
     submit = Signal()
-    image_dropped = Signal(str)   # image path
-    audio_dropped = Signal(str)   # audio path
+    image_dropped = Signal(str)
+    audio_dropped = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setPlaceholderText(
-            "Message Nexus… (Enter to send, Shift+Enter for newline)\n"
+            "Ask Nexus anything... (Enter to send, Shift+Enter for new line)\n"
             "Drop an image or voice note here to attach"
         )
+        self.setAccessibleName("Message composer")
         self.setMaximumHeight(120)
         self.setMinimumHeight(44)
         self.document().contentsChanged.connect(self._resize)
@@ -641,11 +891,12 @@ class ChatInput(QPlainTextEdit):
 # ── Main chat widget ───────────────────────────────────────────────────────────
 
 class ChatWidget(QWidget):
-    title_changed = Signal(str)        # emitted after auto-title
-    generation_state_changed = Signal(bool)  # True=started, False=finished
-    conversation_finished = Signal(list)     # all messages after a generation completes
-    tps_updated = Signal(float)              # tokens/sec after each generation
-    artifact_ready = Signal(str, str)         # (artifact_type, content) when model outputs an artifact block
+    title_changed = Signal(str)
+    generation_state_changed = Signal(bool)
+    conversation_finished = Signal(list)
+    tps_updated = Signal(float)
+    artifact_ready = Signal(str, str)
+    open_settings_requested = Signal()
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
@@ -655,6 +906,8 @@ class ChatWidget(QWidget):
         self._mcpm = mcp_manager
         self._conv = None
         self._worker = None
+        self._prepare_worker = None
+        self._kv_workers: list[_SaveKVWorker] = []
         self._current_bubble = None
         self._pending_image: str | None = None
         self._transcribe_worker = None
@@ -668,24 +921,27 @@ class ChatWidget(QWidget):
         self._token_count: int = 0
         self._last_tps: float = 0.0
         self._title_worker = None
+        self._simple_mode = True
         self._search_matches: list = []
         self._search_idx: int = -1
         self._setup_ui()
         self.tps_updated.connect(self._on_tps_updated)
 
+    def set_simple_mode(self, simple: bool):
+        self._simple_mode = simple
+        self.ctx_label.setVisible(not simple)
+        self.tps_label.setVisible(not simple and bool(self.tps_label.text()))
+
     def set_memory_vault(self, vault):
-        """Inject MemoryVault so chat can read memories before each send."""
         self._memory_vault = vault
 
     def set_rag_engine(self, rag_engine):
-        """Inject RAGEngine for document-aware context injection."""
         self._rag_engine = rag_engine
 
     def set_tts_engine(self, tts_engine):
         self._tts = tts_engine
 
     def send_message(self, text: str):
-        """Programmatically submit a user message (used by quick-bar, quick-actions)."""
         self.input.setPlainText(text)
         self._send()
 
@@ -694,170 +950,189 @@ class ChatWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # ── Top bar
-        topbar = QWidget()
+        # Top bar
+        topbar = QFrame()
+        topbar.setProperty("class", "topbar")
         topbar.setFixedHeight(48)
-        topbar.setStyleSheet("background:#0d0d0f;border-bottom:1px solid #27272a")
         tbl = QHBoxLayout(topbar)
         tbl.setContentsMargins(16, 0, 16, 0)
+        tbl.setSpacing(8)
 
         self.title_label = QLabel("New Chat")
-        self.title_label.setStyleSheet("font-size:15px;font-weight:600")
+        self.title_label.setProperty("class", "subheading")
         tbl.addWidget(self.title_label)
 
         self.branch_label = QLabel()
-        self.branch_label.setStyleSheet("font-size:11px;color:#71717a;padding:2px 8px;background:#18181b;border-radius:4px")
+        self.branch_label.setProperty("class", "chip")
         self.branch_label.setVisible(False)
         tbl.addWidget(self.branch_label)
 
         tbl.addStretch()
 
         self.ctx_label = QLabel("0%")
-        self.ctx_label.setStyleSheet("font-size:11px;color:#52525b")
+        self.ctx_label.setProperty("class", "muted")
+        self.ctx_label.setToolTip("Memory usage of active conversation window")
         tbl.addWidget(self.ctx_label)
 
         self.tps_label = QLabel("")
-        self.tps_label.setStyleSheet("font-size:11px;color:#16a34a;font-weight:600")
+        self.tps_label.setProperty("class", "status-ok")
         self.tps_label.setToolTip("Generation speed (tokens per second)")
         tbl.addWidget(self.tps_label)
 
-        btn_sys = QPushButton("⚙ Sys")
-        btn_sys.setFixedSize(52, 32)
-        btn_sys.setToolTip("Edit system prompt for this conversation")
+        btn_sys = QPushButton("Instructions")
+        btn_sys.setProperty("class", "chip")
+        btn_sys.setFixedHeight(30)
+        btn_sys.setToolTip("Edit instructions for this conversation")
+        btn_sys.setAccessibleName("Edit conversation instructions")
         btn_sys.clicked.connect(self._edit_system_prompt)
         tbl.addWidget(btn_sys)
 
-        self.btn_export = QPushButton("↓")
-        self.btn_export.setFixedSize(32, 32)
-        self.btn_export.setToolTip("Export conversation")
+        self.btn_export = QPushButton("Export")
+        self.btn_export.setProperty("class", "chip")
+        self.btn_export.setFixedHeight(30)
+        self.btn_export.setToolTip("Export conversation to Markdown or PDF")
+        self.btn_export.setAccessibleName("Export conversation")
         self.btn_export.clicked.connect(self._export_conversation)
         tbl.addWidget(self.btn_export)
 
-        self.btn_browser = QPushButton("🌐")
-        self.btn_browser.setFixedSize(32, 32)
-        self.btn_browser.setToolTip("Browser tool")
+        self.btn_browser = QPushButton("Browser")
+        self.btn_browser.setProperty("class", "chip")
+        self.btn_browser.setFixedHeight(30)
+        self.btn_browser.setToolTip("Open local browser reader tool")
+        self.btn_browser.setAccessibleName("Open browser tool")
         tbl.addWidget(self.btn_browser)
 
         layout.addWidget(topbar)
 
-        # ── Compression bar
-        self.compress_bar = QLabel("⚡ Context compressed to save space")
-        self.compress_bar.setStyleSheet("background:#1a1a2e;color:#60a5fa;font-size:11px;padding:4px 16px;border-bottom:1px solid #27272a")
+        # Actionable "no model loaded" banner
+        self._no_model_bar = QFrame()
+        self._no_model_bar.setProperty("class", "banner-warn")
+        nmb = QHBoxLayout(self._no_model_bar)
+        nmb.setContentsMargins(16, 8, 16, 8)
+        nmb.setSpacing(10)
+        nm_lbl = QLabel(
+            "No AI model is loaded yet. Open Model Settings to load or download a model."
+        )
+        nm_lbl.setWordWrap(True)
+        nmb.addWidget(nm_lbl, 1)
+        nm_btn = QPushButton("Choose / Download Model")
+        nm_btn.setProperty("class", "primary")
+        nm_btn.setFixedHeight(28)
+        nm_btn.clicked.connect(self.open_settings_requested.emit)
+        nmb.addWidget(nm_btn)
+        nm_close = QPushButton("Dismiss")
+        nm_close.setProperty("class", "ghost")
+        nm_close.clicked.connect(lambda: self._no_model_bar.setVisible(False))
+        nmb.addWidget(nm_close)
+        self._no_model_bar.setVisible(False)
+        layout.addWidget(self._no_model_bar)
+
+        # Compression banner
+        self.compress_bar = QLabel("Older messages were summarized to fit inside your memory window.")
+        self.compress_bar.setProperty("class", "banner-info")
+        self.compress_bar.setContentsMargins(16, 6, 16, 6)
         self.compress_bar.setVisible(False)
         layout.addWidget(self.compress_bar)
 
-        # ── Slow-performance infobar (shown when TPS < 3)
+        # Slow-performance banner
         self._slow_bar = QFrame()
-        self._slow_bar.setStyleSheet(
-            "QFrame{background:#1c1a0e;border-bottom:1px solid #78350f}"
-        )
+        self._slow_bar.setProperty("class", "banner-warn")
         slow_row = QHBoxLayout(self._slow_bar)
         slow_row.setContentsMargins(16, 6, 16, 6)
-        slow_lbl = QLabel("⚠ Generation is slow. Your GPU may not be active.")
-        slow_lbl.setStyleSheet("color:#fbbf24;font-size:11px")
+        slow_lbl = QLabel("Generation is running slowly. GPU acceleration may not be active.")
         slow_row.addWidget(slow_lbl, 1)
         slow_why = QPushButton("Why?")
-        slow_why.setFixedSize(44, 22)
-        slow_why.setStyleSheet("background:#78350f;color:#fde68a;border:none;border-radius:4px;font-size:11px")
+        slow_why.setProperty("class", "chip")
+        slow_why.setFixedHeight(24)
         slow_why.clicked.connect(self._show_slow_explainer)
         slow_row.addWidget(slow_why)
-        slow_close = QPushButton("✕")
-        slow_close.setFixedSize(22, 22)
-        slow_close.setStyleSheet("background:transparent;color:#a16207;border:none;font-size:11px")
+        slow_close = QPushButton("Close")
+        slow_close.setProperty("class", "ghost")
+        slow_close.setFixedHeight(24)
         slow_close.clicked.connect(lambda: self._slow_bar.setVisible(False))
         slow_row.addWidget(slow_close)
         self._slow_bar.setVisible(False)
         layout.addWidget(self._slow_bar)
 
-        # ── Welcome screen (shown when conversation is empty)
+        # Welcome screen
         self._welcome = WelcomeScreen()
         self._welcome.prompt_clicked.connect(self._on_suggestion)
         layout.addWidget(self._welcome)
 
-        # ── Messages
+        # Messages scroll area
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet("border:none")
         self.scroll.setVisible(False)
 
         self.messages_widget = QWidget()
         self.messages_layout = QVBoxLayout(self.messages_widget)
-        self.messages_layout.setContentsMargins(24, 24, 24, 24)
+        self.messages_layout.setContentsMargins(24, 20, 24, 20)
         self.messages_layout.setSpacing(12)
         self.messages_layout.addStretch()
         self.scroll.setWidget(self.messages_widget)
         layout.addWidget(self.scroll, 1)
 
-        # ── In-conversation search bar (Ctrl+F)
-        self._search_bar = QWidget()
-        self._search_bar.setStyleSheet("background:#18181b;border-bottom:1px solid #27272a")
+        # In-conversation search bar (Ctrl+F)
+        self._search_bar = QFrame()
+        self._search_bar.setProperty("class", "composer")
         sb_row = QHBoxLayout(self._search_bar)
         sb_row.setContentsMargins(12, 6, 12, 6)
         sb_row.setSpacing(8)
         self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText("Search in conversation…")
-        self._search_input.setStyleSheet("background:#27272a;border:1px solid #3f3f46;border-radius:4px;padding:4px 8px;color:#f4f4f5")
+        self._search_input.setPlaceholderText("Find in this conversation...")
+        self._search_input.setAccessibleName("Find in conversation")
         self._search_input.textChanged.connect(self._on_search_changed)
         self._search_input.returnPressed.connect(self._search_next)
         sb_row.addWidget(self._search_input, 1)
         self._search_count = QLabel("")
-        self._search_count.setStyleSheet("font-size:11px;color:#71717a")
+        self._search_count.setProperty("class", "muted")
         sb_row.addWidget(self._search_count)
-        btn_sprev = QPushButton("▲")
-        btn_sprev.setFixedSize(26, 26)
-        btn_sprev.setStyleSheet("background:#27272a;border:none;border-radius:4px;color:#a1a1aa")
+        btn_sprev = QPushButton("Prev")
+        btn_sprev.setProperty("class", "chip")
         btn_sprev.clicked.connect(self._search_prev)
         sb_row.addWidget(btn_sprev)
-        btn_snext = QPushButton("▼")
-        btn_snext.setFixedSize(26, 26)
-        btn_snext.setStyleSheet("background:#27272a;border:none;border-radius:4px;color:#a1a1aa")
+        btn_snext = QPushButton("Next")
+        btn_snext.setProperty("class", "chip")
         btn_snext.clicked.connect(self._search_next)
         sb_row.addWidget(btn_snext)
-        btn_sclose = QPushButton("✕")
-        btn_sclose.setFixedSize(26, 26)
-        btn_sclose.setStyleSheet("background:transparent;border:none;color:#71717a")
+        btn_sclose = QPushButton("Close")
+        btn_sclose.setProperty("class", "ghost")
         btn_sclose.clicked.connect(self._close_search)
         sb_row.addWidget(btn_sclose)
         self._search_bar.setVisible(False)
         layout.addWidget(self._search_bar)
 
-        from PySide6.QtGui import QShortcut, QKeySequence
         QShortcut(QKeySequence("Ctrl+F"), self, self._open_search)
 
-        # ── Input area
-        input_area = QWidget()
-        input_area.setStyleSheet("background:#0d0d0f;border-top:1px solid #27272a")
+        # Composer footer
+        input_area = QFrame()
+        input_area.setProperty("class", "composer")
         ial = QVBoxLayout(input_area)
-        ial.setContentsMargins(16, 8, 16, 12)
-        ial.setSpacing(6)
+        ial.setContentsMargins(16, 10, 16, 12)
+        ial.setSpacing(8)
 
         self.thinking_bar = ThinkingBar()
         ial.addWidget(self.thinking_bar)
 
-        # ── Pinned prompts shortcut bar
         self._prompts_bar = QWidget()
         pb = QHBoxLayout(self._prompts_bar)
         pb.setContentsMargins(0, 0, 0, 2)
         pb.setSpacing(6)
         default_prompts = [
             ("Proofread", "Please proofread the following and suggest corrections:"),
-            ("Summarise", "Please summarise the key points from our conversation so far."),
+            ("Summarize", "Please summarize the key points from our conversation so far."),
             ("Shorter", "Please make your last response shorter and more concise."),
-            ("Bullet pts", "Please rewrite your last response as bullet points."),
-            ("Explain simply", "Please explain that as simply as possible, like I'm new to this topic."),
+            ("Bullet list", "Please rewrite your last response as bullet points."),
+            ("Explain simply", "Please explain that as simply as possible."),
         ]
         saved = self._sm.get("pinned_prompts", None)
         if not isinstance(saved, list):
             saved = [p[1] for p in default_prompts]
         for i, (label, text) in enumerate(default_prompts):
             pbtn = QPushButton(label)
-            pbtn.setFixedHeight(24)
-            pbtn.setStyleSheet(
-                "QPushButton{font-size:11px;background:#18181b;border:1px solid #3f3f46;"
-                "border-radius:4px;padding:0 8px;color:#a1a1aa}"
-                "QPushButton:hover{background:#27272a;color:#f4f4f5}"
-            )
+            pbtn.setProperty("class", "chip")
+            pbtn.setFixedHeight(26)
             pbtn.setCursor(Qt.PointingHandCursor)
             prompt_text = saved[i] if i < len(saved) else text
             pbtn.clicked.connect(lambda checked=False, t=prompt_text: self._on_pinned_prompt(t))
@@ -866,59 +1141,55 @@ class ChatWidget(QWidget):
         ial.addWidget(self._prompts_bar)
 
         self.mcp_status = QLabel()
-        self.mcp_status.setStyleSheet("font-size:11px;color:#52525b")
+        self.mcp_status.setProperty("class", "muted")
         self.mcp_status.setVisible(False)
         ial.addWidget(self.mcp_status)
 
-        # Attachment / transcription status bar
         self.attach_bar = QWidget()
         ab = QHBoxLayout(self.attach_bar)
         ab.setContentsMargins(0, 0, 0, 0)
         self._attach_thumb = QLabel()
         self._attach_thumb.setFixedSize(40, 40)
-        self._attach_thumb.setStyleSheet("border-radius:4px")
         self._attach_thumb.setVisible(False)
         ab.addWidget(self._attach_thumb)
         self.attach_label = QLabel()
         ab.addWidget(self.attach_label)
-        btn_clear_img = QPushButton("✕")
-        btn_clear_img.setFixedSize(20, 20)
-        btn_clear_img.setStyleSheet("color:#71717a;background:transparent;border:none")
+        btn_clear_img = QPushButton("Remove")
+        btn_clear_img.setProperty("class", "ghost")
         btn_clear_img.clicked.connect(self._clear_image)
         ab.addWidget(btn_clear_img)
         ab.addStretch()
         self.attach_bar.setVisible(False)
         ial.addWidget(self.attach_bar)
 
-        # Transcription progress bar (hidden when idle)
         self.transcribe_bar = QProgressBar()
-        self.transcribe_bar.setRange(0, 0)  # indeterminate
+        self.transcribe_bar.setRange(0, 0)
         self.transcribe_bar.setFixedHeight(4)
         self.transcribe_bar.setTextVisible(False)
-        self.transcribe_bar.setStyleSheet(
-            "QProgressBar{background:#27272a;border:none;border-radius:2px}"
-            "QProgressBar::chunk{background:#2563eb;border-radius:2px}"
-        )
         self.transcribe_bar.setVisible(False)
         ial.addWidget(self.transcribe_bar)
 
         self.transcribe_status = QLabel()
-        self.transcribe_status.setStyleSheet("font-size:11px;color:#71717a")
+        self.transcribe_status.setProperty("class", "muted")
         self.transcribe_status.setVisible(False)
         ial.addWidget(self.transcribe_status)
 
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
 
-        btn_attach = QPushButton("📎")
-        btn_attach.setFixedSize(36, 44)
-        btn_attach.setToolTip("Attach image (or drop audio for transcription)")
+        btn_attach = QPushButton("Attach")
+        btn_attach.setProperty("class", "chip")
+        btn_attach.setFixedHeight(40)
+        btn_attach.setToolTip("Attach image (or drop audio/image into input)")
+        btn_attach.setAccessibleName("Attach image file")
         btn_attach.clicked.connect(self._browse_image)
         input_row.addWidget(btn_attach)
 
-        self.btn_mic = QPushButton("🎙")
-        self.btn_mic.setFixedSize(36, 44)
+        self.btn_mic = QPushButton("Voice")
+        self.btn_mic.setProperty("class", "chip")
+        self.btn_mic.setFixedHeight(40)
         self.btn_mic.setToolTip("Record voice note (click to start/stop)")
+        self.btn_mic.setAccessibleName("Record voice message")
         self.btn_mic.setCheckable(True)
         self.btn_mic.clicked.connect(self._toggle_recording)
         input_row.addWidget(self.btn_mic)
@@ -927,16 +1198,19 @@ class ChatWidget(QWidget):
         self.input.submit.connect(self._send)
         self.input.image_dropped.connect(self._attach_image)
         self.input.audio_dropped.connect(self._transcribe_audio)
-        input_row.addWidget(self.input)
+        input_row.addWidget(self.input, 1)
 
         self.btn_send = QPushButton("Send")
         self.btn_send.setProperty("class", "primary")
-        self.btn_send.setFixedSize(70, 44)
+        self.btn_send.setFixedSize(74, 42)
+        self.btn_send.setAccessibleName("Send message")
         self.btn_send.clicked.connect(self._send)
         input_row.addWidget(self.btn_send)
 
         self.btn_stop = QPushButton("Stop")
-        self.btn_stop.setFixedSize(60, 44)
+        self.btn_stop.setProperty("class", "danger")
+        self.btn_stop.setFixedSize(74, 42)
+        self.btn_stop.setAccessibleName("Stop response generation")
         self.btn_stop.setVisible(False)
         self.btn_stop.clicked.connect(self._stop)
         input_row.addWidget(self.btn_stop)
@@ -948,24 +1222,57 @@ class ChatWidget(QWidget):
 
     def _on_suggestion(self, text: str):
         self.input.setPlainText(text)
+        self.input.moveCursor(self.input.textCursor().End)
         self.input.setFocus()
 
     def _show_welcome(self, show: bool):
         self._welcome.setVisible(show)
         self.scroll.setVisible(not show)
 
+    def _extract_display_and_image(self, content) -> tuple[str, bytes | None]:
+        if isinstance(content, str):
+            return content, None
+        text_parts = []
+        img_bytes = None
+        for p in content:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "text":
+                text_parts.append(p.get("text", ""))
+            elif p.get("type") == "image_url" and img_bytes is None:
+                url = (p.get("image_url") or {}).get("url", "")
+                if url.startswith("data:") and ";base64," in url:
+                    try:
+                        img_bytes = base64.b64decode(url.split(";base64,", 1)[1])
+                    except Exception:
+                        pass
+        return " ".join(text_parts), img_bytes
+
     def set_conversation(self, conv: dict):
         self._conv = conv
         self._clear_messages()
         messages = self._cm.get_branch_messages(conv)
-        visible_msgs = [m for m in messages if m.get("role") != "system"]
+        visible_msgs = [
+            m
+            for m in messages
+            if m.get("role") != "system"
+            or (isinstance(m.get("content"), str) and m["content"].startswith("[Merged"))
+        ]
         self._show_welcome(len(visible_msgs) == 0)
         for i, msg in enumerate(messages):
-            if msg.get("role") == "system":
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "system":
+                if isinstance(content, str) and content.startswith("[Merged"):
+                    self._show_system_message(content)
                 continue
-            bubble = MessageBubble(msg["role"], i)
-            bubble.set_full_text(msg["content"] if isinstance(msg["content"], str) else
-                                 " ".join(p.get("text", "") for p in msg["content"] if isinstance(p, dict) and p.get("type") == "text"))
+            bubble = MessageBubble(role, i)
+            display_txt, img_bytes = self._extract_display_and_image(content)
+            bubble.set_full_text(display_txt)
+            if img_bytes:
+                bubble.set_image_bytes(img_bytes)
+            if role == "assistant" and msg.get("thinking"):
+                bubble.set_think_text(msg["thinking"])
             bubble.edit_requested.connect(self._on_edit_message)
             bubble.regenerate_requested.connect(self._on_regenerate)
             self._insert_bubble(bubble)
@@ -985,18 +1292,15 @@ class ChatWidget(QWidget):
             bubble.speak_requested.connect(self._on_speak_requested)
             bubble.transform_requested.connect(self._on_transform_requested)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, bubble)
-        # Fade-in animation
-        effect = __import__("PySide6.QtWidgets", fromlist=["QGraphicsOpacityEffect"]).QGraphicsOpacityEffect(bubble)
+        effect = QGraphicsOpacityEffect(bubble)
         bubble.setGraphicsEffect(effect)
         anim = QPropertyAnimation(effect, b"opacity", bubble)
-        anim.setDuration(180)
+        anim.setDuration(150)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
         anim.start(QPropertyAnimation.DeleteWhenStopped)
 
     def _scroll_to_bottom(self):
-        """Debounced scroll: coalesces per-token calls into one scroll every 50ms."""
         if not hasattr(self, "_scroll_timer"):
             self._scroll_timer = QTimer(self)
             self._scroll_timer.setSingleShot(True)
@@ -1031,25 +1335,30 @@ class ChatWidget(QWidget):
         current = conv.get("current_branch", "main")
         name = conv.get("branches", {}).get(current, {}).get("name", current)
         if name != "main":
-            self.branch_label.setText(f"⎇ {name}")
+            self.branch_label.setText(f"Draft: {name}")
             self.branch_label.setVisible(True)
         else:
             self.branch_label.setVisible(False)
 
     def _update_ctx(self):
         if not self._mm.is_loaded():
-            self.ctx_label.setText("—")
+            self.ctx_label.setText("--")
+            self.ctx_label.setProperty("class", "muted")
+            self.ctx_label.style().unpolish(self.ctx_label)
+            self.ctx_label.style().polish(self.ctx_label)
             return
         info = self._mm.context_info()
         pct = int(info["ratio"] * 100)
-        self.ctx_label.setText(f"{pct}% ctx")
-        color = "#ef4444" if pct > 85 else "#f59e0b" if pct > 70 else "#52525b"
-        self.ctx_label.setStyleSheet(f"font-size:11px;color:{color}")
+        self.ctx_label.setText(f"{pct}% memory")
+        cls = "status-err" if pct > 85 else ("status-warn" if pct > 70 else "muted")
+        self.ctx_label.setProperty("class", cls)
+        self.ctx_label.style().unpolish(self.ctx_label)
+        self.ctx_label.style().polish(self.ctx_label)
 
     def update_mcp_status(self, status: dict):
         connected = [n for n, ok in status.items() if ok]
         if connected:
-            self.mcp_status.setText("MCP: " + ", ".join(connected))
+            self.mcp_status.setText("Tools connected: " + ", ".join(connected))
             self.mcp_status.setVisible(True)
         else:
             self.mcp_status.setVisible(False)
@@ -1057,14 +1366,15 @@ class ChatWidget(QWidget):
     # ── Image attachment ──────────────────────────────────────────────────────
 
     def _browse_image(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Attach Image", "",
-                                               "Images (*.png *.jpg *.jpeg *.gif *.webp)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Attach Image", "", "Images (*.png *.jpg *.jpeg *.gif *.webp)"
+        )
         if path:
             self._attach_image(path)
 
     def _attach_image(self, path: str):
         self._pending_image = path
-        self.attach_label.setText(f"📎 {Path(path).name}")
+        self.attach_label.setText(f"Image attached: {Path(path).name}")
         pix = QPixmap(path)
         if not pix.isNull():
             self._attach_thumb.setPixmap(pix.scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
@@ -1077,16 +1387,9 @@ class ChatWidget(QWidget):
         self._attach_thumb.setVisible(False)
         self.attach_bar.setVisible(False)
 
-    def _image_to_b64(self, path: str) -> tuple[str, str]:
-        ext = Path(path).suffix.lower().lstrip(".")
-        mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
-                "gif": "image/gif", "webp": "image/webp"}.get(ext, "image/png")
-        with open(path, "rb") as f:
-            return mime, base64.b64encode(f.read()).decode()
+    # ── Quick actions & pinned prompts ────────────────────────────────────────
 
-    # ── Quick actions ─────────────────────────────────────────────────────────
-
-    def _on_transform_requested(self, action: str, text: str):
+    def _on_transform_requested(self, action: str, _text: str):
         prompts = {
             "shorter": "Please make your previous response shorter and more concise.",
             "longer": "Please expand your previous response with more detail and examples.",
@@ -1097,19 +1400,18 @@ class ChatWidget(QWidget):
             self.input.setPlainText(prompt_text)
             self._send()
 
-    # ── Pinned prompts ────────────────────────────────────────────────────────
-
     def _on_pinned_prompt(self, text: str):
         self.input.setPlainText(text)
         self.input.setFocus()
 
-    # ── TPS HUD ──────────────────────────────────────────────────────────────
-
     def _on_tps_updated(self, tps: float):
         if tps > 0:
             self.tps_label.setText(f"{tps:.1f} tok/s")
-            color = "#16a34a" if tps >= 10 else "#ca8a04" if tps >= 3 else "#dc2626"
-            self.tps_label.setStyleSheet(f"font-size:11px;color:{color};font-weight:600")
+            cls = "status-ok" if tps >= 10 else ("status-warn" if tps >= 3 else "status-err")
+            self.tps_label.setProperty("class", cls)
+            self.tps_label.style().unpolish(self.tps_label)
+            self.tps_label.style().polish(self.tps_label)
+            self.tps_label.setVisible(not self._simple_mode)
 
     # ── In-conversation search ────────────────────────────────────────────────
 
@@ -1154,28 +1456,29 @@ class ChatWidget(QWidget):
         self._search_idx = (self._search_idx - 1) % len(self._search_matches)
         self._scroll_to_bubble(self._search_matches[self._search_idx])
 
-    def _scroll_to_bubble(self, bubble: "MessageBubble"):
+    def _scroll_to_bubble(self, bubble: MessageBubble):
         self.scroll.ensureWidgetVisible(bubble)
 
-    # ── TTS / Voice output ────────────────────────────────────────────────────
+    # ── TTS / Voice output & audio recording ─────────────────────────────────
 
     def _on_speak_requested(self, text: str):
         if not self._tts:
             return
         if not self._tts.is_available():
-            from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(self, "Voice Output",
-                "Text-to-speech is not available on this platform.")
+            QMessageBox.information(
+                self, "Voice Output", "Text-to-speech is not available on this computer."
+            )
             return
         self._tts.speak(text)
-
-    # ── Audio / transcription ─────────────────────────────────────────────────
 
     def _transcribe_audio(self, path: str):
         if self._transcribe_worker and self._transcribe_worker.isRunning():
             return
         self.transcribe_bar.setVisible(True)
-        self.transcribe_status.setText(f"🎙 Transcribing {Path(path).name}…")
+        self.transcribe_status.setText(f"Transcribing {Path(path).name}...")
+        self.transcribe_status.setProperty("class", "status-info")
+        self.transcribe_status.style().unpolish(self.transcribe_status)
+        self.transcribe_status.style().polish(self.transcribe_status)
         self.transcribe_status.setVisible(True)
         self.input.setEnabled(False)
 
@@ -1197,13 +1500,12 @@ class ChatWidget(QWidget):
 
     def _on_transcribe_error(self, msg: str):
         self.transcribe_bar.setVisible(False)
-        self.transcribe_status.setText(f"⚠ Transcription failed: {msg}")
-        self.transcribe_status.setStyleSheet("font-size:11px;color:#ef4444")
+        self.transcribe_status.setText(f"Transcription failed: {msg}")
+        self.transcribe_status.setProperty("class", "status-err")
+        self.transcribe_status.style().unpolish(self.transcribe_status)
+        self.transcribe_status.style().polish(self.transcribe_status)
         self.input.setEnabled(True)
-        QTimer.singleShot(5000, lambda: (
-            self.transcribe_status.setVisible(False),
-            self.transcribe_status.setStyleSheet("font-size:11px;color:#71717a"),
-        ))
+        QTimer.singleShot(5000, lambda: self.transcribe_status.setVisible(False))
 
     def _toggle_recording(self, checked: bool):
         if checked:
@@ -1214,26 +1516,22 @@ class ChatWidget(QWidget):
     def _start_recording(self):
         try:
             import sounddevice as sd
-            import soundfile as sf
-            import tempfile, numpy as np
+            import soundfile  # noqa: F401
         except ImportError:
             QMessageBox.warning(
-                self, "Missing dependency",
-                "Install sounddevice and soundfile to record audio:\n"
-                "pip install sounddevice soundfile"
+                self,
+                "Missing dependency",
+                "Voice recording requires optional packages:\npip install sounddevice soundfile",
             )
             self.btn_mic.setChecked(False)
             return
 
-        import tempfile, os as _os
-        _fd, self._record_path = tempfile.mkstemp(suffix=".wav")
-        _os.close(_fd)
+        fd, self._record_path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
         self._recorded_frames = []
         self._sample_rate = 16000
 
-        import sounddevice as sd
-
-        def callback(indata, frames, time, status):
+        def callback(indata, frames, _t, _status):
             self._recorded_frames.append(indata.copy())
 
         self._stream = sd.InputStream(
@@ -1243,28 +1541,33 @@ class ChatWidget(QWidget):
             callback=callback,
         )
         self._stream.start()
-        self.btn_mic.setStyleSheet("color:#ef4444")
-        self.transcribe_status.setText("🔴 Recording… click 🎙 again to stop")
+        self.btn_mic.setText("Stop Rec")
+        self.transcribe_status.setText("Recording... click Stop Rec when finished.")
+        self.transcribe_status.setProperty("class", "status-err")
+        self.transcribe_status.style().unpolish(self.transcribe_status)
+        self.transcribe_status.style().polish(self.transcribe_status)
         self.transcribe_status.setVisible(True)
 
     def _stop_recording(self):
-        self.btn_mic.setStyleSheet("")
+        self.btn_mic.setText("Voice")
         try:
             self._stream.stop()
             self._stream.close()
         except Exception:
             pass
 
-        if not self._recorded_frames:
+        if not getattr(self, "_recorded_frames", None):
             self.transcribe_status.setVisible(False)
             return
 
-        import numpy as np, soundfile as sf
+        import numpy as np
+        import soundfile as sf
+
         audio = np.concatenate(self._recorded_frames, axis=0)
         sf.write(self._record_path, audio, self._sample_rate)
         self._transcribe_audio(self._record_path)
 
-    # ── System prompt ─────────────────────────────────────────────────────────
+    # ── System prompt & edit/regenerate ──────────────────────────────────────
 
     def _edit_system_prompt(self):
         if not self._conv:
@@ -1284,8 +1587,6 @@ class ChatWidget(QWidget):
             elif new_sys:
                 messages = [{"role": "system", "content": new_sys}] + messages
             self._cm.set_branch_messages(self._conv, messages)
-
-    # ── Edit & Regenerate ──────────────────────────────────────────────────────
 
     def _on_edit_message(self, text: str, msg_index: int):
         if not self._conv:
@@ -1310,31 +1611,18 @@ class ChatWidget(QWidget):
         self.set_conversation(self._conv)
         self._resend_last(truncated)
 
-    def _resend_last(self, messages: list):
-        if not messages or not self._mm.is_loaded():
-            return
-        if self._cm.should_compress(self._mm):
-            # compress() calls model_manager.complete() — run off the UI thread
-            import threading as _t
-            _compressed: list = []
-            _done_ev = _t.Event()
+    # ── Generation pipeline (async preparation + streaming) ──────────────────
 
-            def _do_compress():
-                try:
-                    _compressed.append(
-                        self._cm.compress(messages, self._mm, self._sm.all())
-                    )
-                except Exception:
-                    _compressed.append(messages)
-                _done_ev.set()
-
-            _t.Thread(target=_do_compress, daemon=True).start()
-            _done_ev.wait(timeout=30)
-            messages = _compressed[0] if _compressed else messages
-            self.compress_bar.setVisible(True)
+    def _start_inference(
+        self,
+        prompt_msgs: list,
+        save_history: list,
+        is_regen: bool,
+    ):
+        self._no_model_bar.setVisible(False)
         mode = self.thinking_bar.current_mode()
         model_name = self._mm.model_name()
-        final_messages = apply_thinking_mode(messages, mode, model_name)
+        final_messages = apply_thinking_mode(prompt_msgs, mode, model_name)
         cfg = THINKING_MODES.get(mode, THINKING_MODES["high"])
         s = self._sm.all().get("model", {})
         gen = {
@@ -1344,33 +1632,79 @@ class ChatWidget(QWidget):
             "top_k": s.get("top_k", 40),
             "repeat_penalty": s.get("repeat_penalty", 1.1),
         }
-        conv_id = self._conv["id"]
-        branch = self._conv.get("current_branch", "main")
-        self._cm.load_kv(self._mm, conv_id, branch)
         self._current_bubble = MessageBubble("assistant")
         self._insert_bubble(self._current_bubble)
         self._set_generating(True)
         self._show_welcome(False)
+        self._gen_start = time.monotonic()
+        self._token_count = 0
+
         self._worker = InferenceWorker(self._mm, final_messages, gen)
         self._worker.token_received.connect(self._on_token)
         self._worker.think_token_received.connect(self._on_think_token)
-        self._worker.finished.connect(lambda full: self._on_regen_finished(full, messages))
+        if is_regen:
+            self._worker.finished.connect(
+                lambda full: self._on_regen_finished(full, save_history)
+            )
+        else:
+            self._worker.finished.connect(
+                lambda full: self._on_finished(full, save_history)
+            )
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
+    def _resend_last(self, messages: list):
+        if not messages or not self._mm.is_loaded():
+            if not self._mm.is_loaded():
+                self._no_model_bar.setVisible(True)
+            return
+        last_user_txt = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                last_user_txt, _ = self._extract_display_and_image(m.get("content", ""))
+                break
+
+        conv_id = self._conv["id"]
+        branch = self._conv.get("current_branch", "main")
+        self._set_generating(True)
+        self._prepare_worker = _PrepareTurnWorker(
+            self._mm,
+            self._cm,
+            self._sm,
+            conv_id,
+            branch,
+            messages[:-1] if messages[-1].get("role") == "user" else messages,
+            last_user_txt,
+            None,
+            memory_vault=self._memory_vault,
+            rag_engine=self._rag_engine,
+            parent=self,
+        )
+        # Preserve original trailing history cleanly in case messages didn't end with plain text
+        base_hist = list(messages)
+
+        def _ready(prompt_msgs, _u, _h, _txt, compressed):
+            if compressed:
+                self.compress_bar.setVisible(True)
+            self._start_inference(prompt_msgs, base_hist, is_regen=True)
+
+        self._prepare_worker.ready.connect(_ready)
+        self._prepare_worker.start()
+
     def _on_regen_finished(self, full_text: str, prev_messages: list):
+        if self._current_bubble:
+            self._current_bubble.flush_render()
         self._set_generating(False)
         if not self._conv:
             return
-        new_messages = list(prev_messages) + [{"role": "assistant", "content": full_text}]
+        assistant_msg = {"role": "assistant", "content": full_text}
+        if self._current_bubble and self._current_bubble._think_text:
+            assistant_msg["thinking"] = self._current_bubble._think_text
+        new_messages = list(prev_messages) + [assistant_msg]
         self._cm.set_branch_messages(self._conv, new_messages)
-        conv_id = self._conv["id"]
-        branch = self._conv.get("current_branch", "main")
-        self._cm.save_kv(self._mm, conv_id, branch)
+        self._save_kv_async()
         self._update_ctx()
         self._scroll_to_bottom()
-
-    # ── Sending ───────────────────────────────────────────────────────────────
 
     def _send(self):
         if not self._conv:
@@ -1379,123 +1713,64 @@ class ChatWidget(QWidget):
         if not text and not self._pending_image:
             return
         if not self._mm.is_loaded():
-            self._show_system_message("No model loaded. Load a model in Settings.")
+            self._no_model_bar.setVisible(True)
             return
 
+        self._no_model_bar.setVisible(False)
         self.input.clear()
         self._show_welcome(False)
 
         messages = self._cm.get_branch_messages(self._conv)
-
-        # Build user message (possibly multimodal)
-        if self._pending_image:
-            # Encode image on a worker thread to avoid freezing the UI for large files
-            import threading as _threading
-            _img_path = self._pending_image
-            _img_result: list = []
-            _done = _threading.Event()
-
-            def _encode():
-                try:
-                    _img_result.append(self._image_to_b64(_img_path))
-                except Exception:
-                    _img_result.append(("image/png", ""))
-                _done.set()
-
-            _t = _threading.Thread(target=_encode, daemon=True)
-            _t.start()
-            _done.wait(timeout=10)
-            mime, b64 = _img_result[0] if _img_result else ("image/png", "")
-            user_content = [
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
-                {"type": "text", "text": text or "What's in this image?"},
-            ]
-            user_msg = {"role": "user", "content": user_content}
-            display_text = text or "What's in this image?"
-        else:
-            user_msg = {"role": "user", "content": text}
-            display_text = text
-
-        messages = messages + [user_msg]
-        msg_idx = len(messages) - 1
+        img_path = self._pending_image
+        msg_idx = len(messages)
 
         user_bubble = MessageBubble("user", msg_idx)
-        user_bubble.set_full_text(display_text)
+        user_bubble.set_full_text(text or "What is in this image?")
         user_bubble.edit_requested.connect(self._on_edit_message)
-        if self._pending_image:
-            user_bubble.set_image(self._pending_image)
+        if img_path:
+            user_bubble.set_image(img_path)
         self._insert_bubble(user_bubble)
         self._scroll_to_bottom()
         self._clear_image()
 
-        if self._cm.should_compress(self._mm):
-            # compress() calls model_manager.complete() — run off the UI thread
-            import threading as _t2
-            _compressed2: list = []
-            _done_ev2 = _t2.Event()
-
-            def _do_compress2():
-                try:
-                    _compressed2.append(
-                        self._cm.compress(messages, self._mm, self._sm.all())
-                    )
-                except Exception:
-                    _compressed2.append(messages)
-                _done_ev2.set()
-
-            _t2.Thread(target=_do_compress2, daemon=True).start()
-            _done_ev2.wait(timeout=30)
-            messages = _compressed2[0] if _compressed2 else messages
-            self.compress_bar.setVisible(True)
-
-        # Inject persistent persona instructions
-        persona = self._sm.get("persona.text", "").strip()
-        if persona:
-            if messages and messages[0].get("role") == "system":
-                messages[0] = dict(messages[0])
-                messages[0]["content"] = persona + "\n\n" + messages[0]["content"]
-            else:
-                messages = [{"role": "system", "content": persona}] + messages
-
-        # Inject personalised memory context via persona_engine
-        if self._memory_vault:
-            base_sys = messages[0]["content"] if messages and messages[0].get("role") == "system" else ""
-            messages = inject_into_messages(messages, self._memory_vault, text, base_sys)
-
-        # Inject RAG context from indexed documents
-        if self._rag_engine:
-            messages = self._rag_engine.build_messages(text, messages)
-
-        mode = self.thinking_bar.current_mode()
-        model_name = self._mm.model_name()
-        final_messages = apply_thinking_mode(messages, mode, model_name)
-
-        cfg = THINKING_MODES.get(mode, THINKING_MODES["high"])
-        s = self._sm.all().get("model", {})
-        gen = {
-            "max_tokens": s.get("max_tokens", 2048),
-            "temperature": cfg["temperature"],
-            "top_p": cfg["top_p"],
-            "top_k": s.get("top_k", 40),
-            "repeat_penalty": s.get("repeat_penalty", 1.1),
-        }
-
         conv_id = self._conv["id"]
         branch = self._conv.get("current_branch", "main")
-        self._cm.load_kv(self._mm, conv_id, branch)
-
-        self._current_bubble = MessageBubble("assistant")
-        self._insert_bubble(self._current_bubble)
         self._set_generating(True)
-        self._gen_start = time.monotonic()
-        self._token_count = 0
+        self._prepare_worker = _PrepareTurnWorker(
+            self._mm,
+            self._cm,
+            self._sm,
+            conv_id,
+            branch,
+            messages,
+            text,
+            img_path,
+            memory_vault=self._memory_vault,
+            rag_engine=self._rag_engine,
+            parent=self,
+        )
 
-        self._worker = InferenceWorker(self._mm, final_messages, gen)
-        self._worker.token_received.connect(self._on_token)
-        self._worker.think_token_received.connect(self._on_think_token)
-        self._worker.finished.connect(lambda full: self._on_finished(full, user_msg, messages))
-        self._worker.error.connect(self._on_error)
-        self._worker.start()
+        def _ready(prompt_msgs, _user_msg, base_history, _txt, compressed):
+            if compressed:
+                self.compress_bar.setVisible(True)
+            self._start_inference(prompt_msgs, base_history, is_regen=False)
+
+        self._prepare_worker.ready.connect(_ready)
+        self._prepare_worker.start()
+
+    def _save_kv_async(self):
+        if not (self._conv and self._mm.is_loaded()):
+            return
+        w = _SaveKVWorker(
+            self._cm,
+            self._mm,
+            self._conv["id"],
+            self._conv.get("current_branch", "main"),
+            parent=self,
+        )
+        self._kv_workers.append(w)
+        w.finished.connect(lambda: self._kv_workers.remove(w) if w in self._kv_workers else None)
+        w.start()
 
     def _on_token(self, tok: str):
         self._token_count += 1
@@ -1507,8 +1782,9 @@ class ChatWidget(QWidget):
         if self._current_bubble:
             self._current_bubble.append_think(tok)
 
-    def _on_finished(self, full_text: str, user_msg: dict, prev_messages: list):
-        # Compute and emit TPS
+    def _on_finished(self, full_text: str, clean_history: list):
+        if self._current_bubble:
+            self._current_bubble.flush_render()
         elapsed = time.monotonic() - self._gen_start
         if elapsed > 0.5 and self._token_count > 5:
             self._last_tps = self._token_count / elapsed
@@ -1519,31 +1795,35 @@ class ChatWidget(QWidget):
         if not self._conv:
             return
 
-        new_messages = list(prev_messages)
-        if not new_messages or new_messages[-1] != user_msg:
-            new_messages.append(user_msg)
-        new_messages.append({"role": "assistant", "content": full_text})
+        assistant_msg = {"role": "assistant", "content": full_text}
+        if self._current_bubble and self._current_bubble._think_text:
+            assistant_msg["thinking"] = self._current_bubble._think_text
+
+        new_messages = list(clean_history) + [assistant_msg]
         self._cm.set_branch_messages(self._conv, new_messages)
+        self._save_kv_async()
 
-        conv_id = self._conv["id"]
-        branch = self._conv.get("current_branch", "main")
-        self._cm.save_kv(self._mm, conv_id, branch)
-
-        # Auto-title on first assistant reply — model-generated
         is_first = sum(1 for m in new_messages if m.get("role") == "user") == 1
         if is_first and self._conv.get("title", "New Chat") == "New Chat":
             if self._mm.is_loaded():
                 self._title_worker = AutoTitleWorker(self._mm, new_messages, parent=self)
+
                 def _apply_title(t):
                     self._conv["title"] = t
                     self._update_title(t)
                     self.title_changed.emit(t)
+
                 self._title_worker.title_ready.connect(_apply_title)
                 self._title_worker.start()
             else:
                 first_user = next(
-                    (m["content"] if isinstance(m["content"], str) else ""
-                     for m in new_messages if m.get("role") == "user"), "")
+                    (
+                        m["content"] if isinstance(m["content"], str) else ""
+                        for m in new_messages
+                        if m.get("role") == "user"
+                    ),
+                    "",
+                )
                 title = first_user[:50].strip().split("\n")[0]
                 if title:
                     self._conv["title"] = title
@@ -1553,30 +1833,25 @@ class ChatWidget(QWidget):
         self._update_ctx()
         self._scroll_to_bottom()
 
-        # Background toast when window is not focused
         if should_notify():
-            snippet = full_text[:80].replace("\n", " ")
-            send_toast("Nexus", snippet)
+            send_toast("Nexus", full_text[:80].replace("\n", " "))
 
-        # Auto-extract facts every 5 turns and only when content looks extractable
         if self._memory_vault and self._mm.is_loaded():
             self._extract_turn_counter += 1
-            user_text = user_msg.get("content", "") if isinstance(user_msg.get("content"), str) else ""
+            last_u = clean_history[-1] if clean_history else {}
+            user_text = last_u.get("content", "") if isinstance(last_u.get("content"), str) else ""
             if self._extract_turn_counter % 5 == 0 and should_extract(user_text + " " + full_text):
                 self._run_memory_extraction(new_messages)
 
-        # Emit artifact signal if the response contains an artifact block
         from ui.canvas_panel import extract_artifacts
         artifacts = extract_artifacts(full_text)
         if artifacts:
             a = artifacts[0]
-            self.artifact_ready.emit(a['type'], a['content'])
+            self.artifact_ready.emit(a["type"], a["content"])
 
-        # Notify parent so it can run async memory extraction + style learning
         self.conversation_finished.emit(new_messages)
 
     def _run_memory_extraction(self, messages: list):
-        """Extract user facts from the conversation and store in vault (background QThread)."""
         prompt = extract_facts_prompt(messages)
         if not prompt:
             return
@@ -1590,19 +1865,20 @@ class ChatWidget(QWidget):
                         [{"role": "user", "content": prompt}],
                         {"max_tokens": 200, "temperature": 0.2},
                     )
-                    facts = parse_extracted_facts(output)
-                    for fact in facts:
+                    for fact in parse_extracted_facts(output):
                         vault.remember("facts", fact)
                 except Exception:
                     pass
 
         prev = getattr(self, "_extract_worker", None)
         if prev is not None and prev.isRunning():
-            return  # skip this cycle; previous extraction still in progress
-        self._extract_worker = _ExtractWorker()
+            return
+        self._extract_worker = _ExtractWorker(self)
         self._extract_worker.start()
 
     def _on_error(self, msg: str):
+        if self._current_bubble:
+            self._current_bubble.flush_render()
         self._set_generating(False)
         self._show_system_message(f"Error: {msg}")
 
@@ -1618,7 +1894,8 @@ class ChatWidget(QWidget):
 
     def _show_system_message(self, text: str):
         lbl = QLabel(text)
-        lbl.setStyleSheet("color:#71717a;font-size:12px;padding:4px 24px")
+        lbl.setProperty("class", "muted")
+        lbl.setContentsMargins(12, 4, 12, 4)
         lbl.setWordWrap(True)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, lbl)
         self._scroll_to_bottom()
@@ -1632,63 +1909,57 @@ class ChatWidget(QWidget):
         title = self._conv.get("title", "conversation")
         safe = re.sub(r"[^\w\-_]", "_", title)[:50]
         path, selected = QFileDialog.getSaveFileName(
-            self, "Export Conversation", f"{safe}.md",
-            "Markdown (*.md);;PDF (*.pdf)"
+            self, "Export Conversation", f"{safe}.md", "Markdown (*.md);;PDF (*.pdf)"
         )
         if not path:
             return
         if selected == "PDF (*.pdf)":
-            self._export_conversation_pdf()
+            self._export_conversation_pdf(path)
             return
         lines = [f"# {title}\n"]
         for m in messages:
             role = m.get("role", "")
-            content = m.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+            content, _ = self._extract_display_and_image(m.get("content", ""))
             if role == "system":
                 lines.append(f"> **System:** {content}\n")
             elif role == "user":
                 lines.append(f"## You\n{content}\n")
             elif role == "assistant":
                 lines.append(f"## Nexus\n{content}\n")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+        Path(path).write_text("\n".join(lines), encoding="utf-8")
 
     def _show_slow_explainer(self):
-        """Explain why generation is slow and how to fix it."""
         msg = QMessageBox(self)
         msg.setWindowTitle("Why is generation slow?")
         msg.setIcon(QMessageBox.Information)
         tps_text = f"{self._last_tps:.1f} tokens/sec" if self._last_tps > 0 else "< 3 tokens/sec"
         msg.setText(
             f"<b>Current speed: {tps_text}</b><br><br>"
-            "Fast generation requires GPU offloading. Common causes:"
+            "Fast replies use your graphics card (GPU). Common fixes:"
         )
         msg.setInformativeText(
-            "• GPU layers = 0: open Settings → Model → GPU Layers and set to max\n"
-            "• No GPU detected: Nexus may be running the CPU-only build\n"
-            "• Model too large for VRAM: try a smaller quantization (Q4_K_M)\n"
-            "• iGPU detected but slow: integrated graphics share RAM bandwidth\n\n"
-            "Tip: 'Est. TPS' in the Model Browser shows expected speed for each model."
+            "- Open Settings -> Hardware and click Auto-Configure Best Settings\n"
+            "- If your PC has no dedicated GPU, choose a smaller model (~3-4 GB)\n"
+            "- Close heavy background apps using memory"
         )
         msg.exec()
 
-    def _export_conversation_pdf(self):
-        """Export conversation to PDF via Qt's print system."""
+    def _export_conversation_pdf(self, path: str = ""):
         if not self._conv:
             return
         messages = self._cm.get_branch_messages(self._conv)
         if not messages:
             return
         title = self._conv.get("title", "conversation")
-        safe = re.sub(r"[^\w\s-]", "", title)[:50]
-        path, _ = QFileDialog.getSaveFileName(self, "Export as PDF", f"{safe}.pdf", "PDF (*.pdf)")
         if not path:
-            return
+            safe = re.sub(r"[^\w\s-]", "", title)[:50]
+            path, _ = QFileDialog.getSaveFileName(self, "Export as PDF", f"{safe}.pdf", "PDF (*.pdf)")
+            if not path:
+                return
         try:
-            from PySide6.QtPrintSupport import QPrinter
             from PySide6.QtGui import QTextDocument
+            from PySide6.QtPrintSupport import QPrinter
+
             printer = QPrinter(QPrinter.HighResolution)
             printer.setOutputFormat(QPrinter.PdfFormat)
             printer.setOutputFileName(path)
@@ -1696,9 +1967,7 @@ class ChatWidget(QWidget):
             html_lines = [f"<h1>{title}</h1>"]
             for m in messages:
                 role = m.get("role", "")
-                content = m.get("content", "")
-                if isinstance(content, list):
-                    content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+                content, _ = self._extract_display_and_image(m.get("content", ""))
                 if role == "system":
                     html_lines.append(f"<p><i><b>System:</b> {content}</i></p>")
                 elif role == "user":
@@ -1713,5 +1982,4 @@ class ChatWidget(QWidget):
             QMessageBox.warning(self, "PDF Export Failed", str(e))
 
     def save_kv_before_switch(self):
-        if self._conv and self._mm.is_loaded():
-            self._cm.save_kv(self._mm, self._conv["id"], self._conv.get("current_branch", "main"))
+        self._save_kv_async()
