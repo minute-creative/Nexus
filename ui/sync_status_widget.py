@@ -56,7 +56,8 @@ class SyncStatusWidget(QFrame):
 
     def set_configured(self, configured: bool):
         if not configured:
-            self._dot.setStyleSheet("color: #71717a; font-size: 10px;")
+            self._dot.setProperty("class", "muted")
+            self._dot.setStyleSheet("")
             self._label.setText("Not configured")
             self._action.setText("Enable Sync")
 

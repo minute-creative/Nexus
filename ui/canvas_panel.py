@@ -64,10 +64,11 @@ class _CodeEditor(QWidget):
 
         toolbar = QHBoxLayout()
         self._lang_label = QLabel(language or "code")
-        self._lang_label.setStyleSheet("color:#71717a; font-size:12px;")
+        self._lang_label.setProperty("class", "muted")
         toolbar.addWidget(self._lang_label)
         toolbar.addStretch()
         copy_btn = QPushButton("Copy")
+        copy_btn.setProperty("class", "chip")
         copy_btn.setFixedWidth(60)
         copy_btn.clicked.connect(self._copy)
         toolbar.addWidget(copy_btn)
@@ -76,9 +77,7 @@ class _CodeEditor(QWidget):
         self._editor = QPlainTextEdit()
         self._editor.setFont(_MONOSPACE)
         self._editor.setPlainText(code)
-        self._editor.setStyleSheet(
-            "background:#0d0d0f; color:#f4f4f5; border:1px solid #27272a; border-radius:6px; padding:8px;"
-        )
+        self._editor.setProperty("class", "mono")
         self._editor.textChanged.connect(lambda: self.content_changed.emit(self._editor.toPlainText()))
         layout.addWidget(self._editor)
 
@@ -113,14 +112,11 @@ class _MarkdownView(QWidget):
 
         self._browser = QTextBrowser()
         self._browser.setOpenExternalLinks(True)
-        self._browser.setStyleSheet("background:#0d0d0f; color:#f4f4f5; border:none; padding:8px;")
         self._stack.addWidget(self._browser)
 
         self._editor = QPlainTextEdit()
         self._editor.setFont(_MONOSPACE)
-        self._editor.setStyleSheet(
-            "background:#0d0d0f; color:#f4f4f5; border:1px solid #27272a; border-radius:6px; padding:8px;"
-        )
+        self._editor.setProperty("class", "mono")
         self._editor.textChanged.connect(self._on_edit)
         self._stack.addWidget(self._editor)
 
@@ -164,11 +160,6 @@ class _TableView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self._table = QTableWidget()
-        self._table.setStyleSheet(
-            "background:#0d0d0f; color:#f4f4f5; gridline-color:#27272a;"
-            "selection-background-color:#1e3a5f;"
-        )
-        self._table.horizontalHeader().setStyleSheet("color:#a1a1aa;")
         self._table.itemChanged.connect(self._emit_change)
         layout.addWidget(self._table)
 
@@ -232,30 +223,26 @@ class CanvasPanel(QWidget):
 
         # Header bar
         header = QWidget()
-        header.setFixedHeight(40)
-        header.setStyleSheet("background:#18181b; border-bottom:1px solid #27272a;")
+        header.setProperty("class", "side-dock-header")
+        header.setFixedHeight(42)
         hbox = QHBoxLayout(header)
         hbox.setContentsMargins(12, 0, 8, 0)
 
         self._title = QLabel("Canvas")
-        self._title.setStyleSheet("color:#f4f4f5; font-weight:600; font-size:13px;")
+        self._title.setProperty("class", "subheading")
         hbox.addWidget(self._title)
         hbox.addStretch()
 
         save_btn = QPushButton("Save")
-        save_btn.setFixedWidth(55)
-        save_btn.setStyleSheet(
-            "background:#2563eb; color:#fff; border:none; border-radius:4px;"
-            "padding:4px 8px; font-size:12px;"
-        )
+        save_btn.setProperty("class", "primary")
+        save_btn.setFixedWidth(60)
+        save_btn.setAccessibleName("Save canvas content to file")
         save_btn.clicked.connect(self._save)
         hbox.addWidget(save_btn)
 
-        close_btn = QPushButton("✕")
-        close_btn.setFixedSize(28, 28)
-        close_btn.setStyleSheet(
-            "background:transparent; color:#71717a; border:none; font-size:14px;"
-        )
+        close_btn = QPushButton("Close")
+        close_btn.setProperty("class", "ghost")
+        close_btn.setAccessibleName("Close canvas panel")
         close_btn.clicked.connect(self.closed.emit)
         hbox.addWidget(close_btn)
 
@@ -266,7 +253,7 @@ class CanvasPanel(QWidget):
         self._content_area.setContentsMargins(8, 8, 8, 8)
         root.addLayout(self._content_area)
 
-        self.setStyleSheet("background:#0d0d0f;")
+        self.setProperty("class", "side-dock")
 
     # ── Public API ──────────────────────────────────────────────────────────
 
@@ -284,7 +271,6 @@ class CanvasPanel(QWidget):
         elif t == "html":
             browser = QTextBrowser()
             browser.setHtml(content)
-            browser.setStyleSheet("background:#0d0d0f; color:#f4f4f5; border:none; padding:8px;")
             w = browser
         else:  # markdown, text, default
             w = _MarkdownView(content)

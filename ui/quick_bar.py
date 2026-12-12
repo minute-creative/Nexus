@@ -88,47 +88,21 @@ class QuickBar(QFrame):
         self._populate_actions("")
 
     def _setup_style(self):
-        self._container.setStyleSheet("""
-            QFrame#quickbar_container {
-                background: #18181b;
-                border: 1px solid #3f3f46;
-                border-radius: 10px;
-            }
-            QLineEdit#quickbar_input {
-                background: transparent;
-                border: none;
-                color: #fafafa;
-                font-size: 16px;
-                padding: 4px 0;
-            }
-            QLabel#quickbar_context {
-                color: #71717a;
-                font-size: 12px;
-                padding-left: 28px;
-            }
-            QListWidget#quickbar_list {
-                background: transparent;
-                border: none;
-                color: #d4d4d8;
-                font-size: 13px;
-            }
-            QListWidget#quickbar_list::item {
-                padding: 6px 8px;
-                border-radius: 6px;
-            }
-            QListWidget#quickbar_list::item:selected,
-            QListWidget#quickbar_list::item:hover {
-                background: #3f3f46;
-                color: #fafafa;
-            }
-        """)
+        self._container.setProperty("class", "overlay-panel")
+        self._context_lbl.setProperty("class", "muted")
+        self._input.setAccessibleName("Quick assistant prompt")
+        self._list.setAccessibleName("Quick action commands")
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
     def show_at_center(self):
-        screen = QApplication.primaryScreen().geometry()
-        x = (screen.width() - self.width()) // 2
-        y = screen.height() // 4
+        from PySide6.QtGui import QCursor
+        screen_obj = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        screen = screen_obj.availableGeometry()
+        target_w = min(580, max(360, screen.width() - 48))
+        self.setFixedWidth(target_w)
+        x = screen.x() + (screen.width() - self.width()) // 2
+        y = screen.y() + screen.height() // 4
         self.move(x, y)
         self.show()
         self.raise_()

@@ -90,23 +90,18 @@ class CodeGenPanel(QWidget):
         layout.setSpacing(8)
 
         header = QLabel("Nexus Self-Dev")
-        header.setStyleSheet("font-size: 16px; font-weight: bold; color: #f4f4f5;")
+        header.setProperty("class", "heading")
         layout.addWidget(header)
 
         sub = QLabel("Generate Nexus modules using the loaded model")
-        sub.setStyleSheet("color: #a1a1aa; font-size: 12px;")
+        sub.setProperty("class", "muted")
         layout.addWidget(sub)
 
         # Category selector
         cat_row = QHBoxLayout()
         cat_label = QLabel("Category:")
-        cat_label.setStyleSheet("color: #d4d4d8;")
         self._category = QComboBox()
         self._category.addItems(["backend", "ui", "tool", "plugin"])
-        self._category.setStyleSheet(
-            "QComboBox { background: #18181b; color: #f4f4f5; border: 1px solid #27272a; "
-            "border-radius: 4px; padding: 4px 8px; }"
-        )
         cat_row.addWidget(cat_label)
         cat_row.addWidget(self._category, 1)
         layout.addLayout(cat_row)
@@ -114,21 +109,16 @@ class CodeGenPanel(QWidget):
         # Filename
         fn_row = QHBoxLayout()
         fn_label = QLabel("Filename:")
-        fn_label.setStyleSheet("color: #d4d4d8;")
         self._filename = QPlainTextEdit()
         self._filename.setMaximumHeight(28)
         self._filename.setPlaceholderText("my_module.py")
-        self._filename.setStyleSheet(
-            "background: #18181b; color: #f4f4f5; border: 1px solid #27272a; "
-            "border-radius: 4px; padding: 2px 6px; font-family: 'Cascadia Code', Consolas, monospace;"
-        )
+        self._filename.setProperty("class", "mono")
         fn_row.addWidget(fn_label)
         fn_row.addWidget(self._filename, 1)
         layout.addLayout(fn_row)
 
         # Description input
         desc_label = QLabel("Describe what this module should do:")
-        desc_label.setStyleSheet("color: #d4d4d8;")
         layout.addWidget(desc_label)
 
         self._description = QPlainTextEdit()
@@ -138,41 +128,22 @@ class CodeGenPanel(QWidget):
             "inference when the CPU exceeds 85C. Should run on a QThread and emit "
             "signals when throttling starts/stops."
         )
-        self._description.setStyleSheet(
-            "background: #18181b; color: #f4f4f5; border: 1px solid #27272a; "
-            "border-radius: 4px; padding: 6px; font-size: 13px;"
-        )
         layout.addWidget(self._description)
 
         # Buttons
         btn_row = QHBoxLayout()
         self._generate_btn = QPushButton("Generate")
-        self._generate_btn.setStyleSheet(
-            "QPushButton { background: #2563eb; color: white; border: none; "
-            "border-radius: 4px; padding: 6px 16px; font-weight: bold; }"
-            "QPushButton:hover { background: #3b82f6; }"
-            "QPushButton:disabled { background: #3f3f46; color: #71717a; }"
-        )
+        self._generate_btn.setProperty("class", "primary")
         self._generate_btn.clicked.connect(self._on_generate)
 
         self._stop_btn = QPushButton("Stop")
+        self._stop_btn.setProperty("class", "danger")
         self._stop_btn.setEnabled(False)
-        self._stop_btn.setStyleSheet(
-            "QPushButton { background: #dc2626; color: white; border: none; "
-            "border-radius: 4px; padding: 6px 16px; }"
-            "QPushButton:hover { background: #ef4444; }"
-            "QPushButton:disabled { background: #3f3f46; color: #71717a; }"
-        )
         self._stop_btn.clicked.connect(self._on_stop)
 
         self._save_btn = QPushButton("Save to Project")
+        self._save_btn.setProperty("class", "primary")
         self._save_btn.setEnabled(False)
-        self._save_btn.setStyleSheet(
-            "QPushButton { background: #16a34a; color: white; border: none; "
-            "border-radius: 4px; padding: 6px 16px; }"
-            "QPushButton:hover { background: #22c55e; }"
-            "QPushButton:disabled { background: #3f3f46; color: #71717a; }"
-        )
         self._save_btn.clicked.connect(self._on_save)
 
         btn_row.addWidget(self._generate_btn)
@@ -183,24 +154,20 @@ class CodeGenPanel(QWidget):
 
         # Status
         self._status = QLabel("")
-        self._status.setStyleSheet("color: #a1a1aa; font-size: 11px;")
+        self._status.setProperty("class", "muted")
         layout.addWidget(self._status)
 
         # Code preview
         self._preview = QTextEdit()
         self._preview.setReadOnly(False)
-        self._preview.setStyleSheet(
-            "background: #09090b; color: #e4e4e7; border: 1px solid #27272a; "
-            "border-radius: 4px; padding: 8px; "
-            "font-family: 'Cascadia Code', Consolas, monospace; font-size: 12px;"
-        )
+        self._preview.setProperty("class", "mono")
         self._highlighter = _PythonHighlighter(self._preview.document())
         layout.addWidget(self._preview, 1)
 
         # Validation output
         self._validation = QLabel("")
         self._validation.setWordWrap(True)
-        self._validation.setStyleSheet("color: #a1a1aa; font-size: 11px;")
+        self._validation.setProperty("class", "muted")
         layout.addWidget(self._validation)
 
     @Slot()
@@ -274,15 +241,19 @@ class CodeGenPanel(QWidget):
             self._validation.setText(
                 "Warnings: " + "; ".join(result["issues"][:5])
             )
-            self._validation.setStyleSheet("color: #fbbf24; font-size: 11px;")
+            self._validation.setProperty("class", "status-warn")
         else:
             self._validation.setText("All checks passed")
-            self._validation.setStyleSheet("color: #4ade80; font-size: 11px;")
+            self._validation.setProperty("class", "status-ok")
+        self._validation.style().unpolish(self._validation)
+        self._validation.style().polish(self._validation)
 
     @Slot(str)
     def _on_error(self, msg: str):
         self._status.setText(f"Error: {msg[:200]}")
-        self._status.setStyleSheet("color: #f87171; font-size: 11px;")
+        self._status.setProperty("class", "status-err")
+        self._status.style().unpolish(self._status)
+        self._status.style().polish(self._status)
         self._generate_btn.setEnabled(True)
         self._stop_btn.setEnabled(False)
 
@@ -303,11 +274,17 @@ class CodeGenPanel(QWidget):
             path = save_generated_module(code, filename, category)
         except FileExistsError:
             self._status.setText(f"File '{filename}' already exists. Rename to avoid overwriting.")
-            self._status.setStyleSheet("color: #f87171; font-size: 11px;")
+            self._status.setProperty("class", "status-err")
+            self._status.style().unpolish(self._status)
+            self._status.style().polish(self._status)
             return
         except ValueError as e:
             self._status.setText(str(e))
-            self._status.setStyleSheet("color: #f87171; font-size: 11px;")
+            self._status.setProperty("class", "status-err")
+            self._status.style().unpolish(self._status)
+            self._status.style().polish(self._status)
             return
         self._status.setText(f"Saved to {path}")
-        self._status.setStyleSheet("color: #4ade80; font-size: 11px;")
+        self._status.setProperty("class", "status-ok")
+        self._status.style().unpolish(self._status)
+        self._status.style().polish(self._status)

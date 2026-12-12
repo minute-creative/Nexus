@@ -21,26 +21,20 @@ class CommandPalette(QDialog):
         self.setWindowTitle("Command Palette")
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setMinimumWidth(480)
-        self.setStyleSheet("""
-            QDialog { background:#18181b; border:1px solid #3f3f46; border-radius:10px; }
-            QLineEdit { background:#27272a; border:none; border-radius:6px;
-                        color:#f4f4f5; font-size:15px; padding:10px 14px; }
-            QListWidget { background:transparent; border:none; color:#a1a1aa; font-size:13px; }
-            QListWidget::item { padding:8px 14px; border-radius:6px; }
-            QListWidget::item:selected { background:#2563eb; color:#fff; }
-            QListWidget::item:hover { background:#27272a; }
-        """)
+        self.setProperty("class", "overlay-panel")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
 
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Type a command…")
+        self._search.setPlaceholderText("Type a command...")
+        self._search.setAccessibleName("Filter commands")
         self._search.textChanged.connect(self._filter)
         layout.addWidget(self._search)
 
         self._list = QListWidget()
+        self._list.setAccessibleName("Command list")
         self._list.itemActivated.connect(self._on_activate)
         layout.addWidget(self._list)
 

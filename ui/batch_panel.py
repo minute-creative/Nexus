@@ -16,23 +16,16 @@ from backend.batch_runner import BatchWorker, SUPPORTED_EXTENSIONS, _PLACEHOLDER
 class BatchResultItem(QFrame):
     def __init__(self, filename: str, response: str, parent=None):
         super().__init__(parent)
-        self.setStyleSheet(
-            "QFrame{background:#18181b;border:1px solid #27272a;"
-            "border-radius:6px;margin:2px 0}"
-        )
+        self.setProperty("class", "card")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(4)
         name_lbl = QLabel(filename)
-        name_lbl.setStyleSheet("font-weight:600;color:#a78bfa;font-size:12px")
+        name_lbl.setProperty("class", "subheading")
         layout.addWidget(name_lbl)
         resp = QPlainTextEdit(response)
         resp.setReadOnly(True)
         resp.setMaximumHeight(120)
-        resp.setStyleSheet(
-            "background:#0d0d0f;border:none;color:#d4d4d8;"
-            "font-size:12px;border-radius:4px"
-        )
         layout.addWidget(resp)
 
 
@@ -61,12 +54,12 @@ class BatchPanel(QWidget):
         # File selection
         file_row = QHBoxLayout()
         self._files_label = QLabel("No files selected")
-        self._files_label.setStyleSheet("color:#71717a;font-size:12px")
+        self._files_label.setProperty("class", "muted")
         file_row.addWidget(self._files_label, 1)
-        btn_files = QPushButton("Select Files…")
+        btn_files = QPushButton("Select Files...")
         btn_files.clicked.connect(self._pick_files)
         file_row.addWidget(btn_files)
-        btn_folder = QPushButton("Select Folder…")
+        btn_folder = QPushButton("Select Folder...")
         btn_folder.clicked.connect(self._pick_folder)
         file_row.addWidget(btn_folder)
         layout.addLayout(file_row)
@@ -81,19 +74,17 @@ class BatchPanel(QWidget):
 
         # Controls
         ctrl_row = QHBoxLayout()
-        self._btn_run = QPushButton("▶  Run Batch")
-        self._btn_run.setStyleSheet(
-            "background:#2563eb;color:#fff;border:none;border-radius:6px;"
-            "font-weight:600;padding:0 16px;height:36px"
-        )
+        self._btn_run = QPushButton("Run Batch")
+        self._btn_run.setProperty("class", "primary")
         self._btn_run.setFixedHeight(36)
         self._btn_run.clicked.connect(self._run)
         ctrl_row.addWidget(self._btn_run)
-        self._btn_stop = QPushButton("■  Stop")
+        self._btn_stop = QPushButton("Stop")
+        self._btn_stop.setProperty("class", "danger")
         self._btn_stop.setVisible(False)
         self._btn_stop.clicked.connect(self._stop)
         ctrl_row.addWidget(self._btn_stop)
-        self._btn_export = QPushButton("Export Results…")
+        self._btn_export = QPushButton("Export Results...")
         self._btn_export.setEnabled(False)
         self._btn_export.clicked.connect(self._export)
         ctrl_row.addWidget(self._btn_export)
@@ -104,20 +95,15 @@ class BatchPanel(QWidget):
         self._progress = QProgressBar()
         self._progress.setFixedHeight(6)
         self._progress.setTextVisible(False)
-        self._progress.setStyleSheet(
-            "QProgressBar{background:#27272a;border:none;border-radius:3px}"
-            "QProgressBar::chunk{background:#2563eb;border-radius:3px}"
-        )
         self._progress.setVisible(False)
         layout.addWidget(self._progress)
         self._status = QLabel("")
-        self._status.setStyleSheet("font-size:11px;color:#71717a")
+        self._status.setProperty("class", "muted")
         layout.addWidget(self._status)
 
         # Results scroll
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("border:none")
         self._results_widget = QWidget()
         self._results_layout = QVBoxLayout(self._results_widget)
         self._results_layout.setContentsMargins(0, 0, 0, 0)
