@@ -79,6 +79,7 @@ class _NavButton(QPushButton):
     def __init__(self, icon_kind: str, label: str, tooltip: str, parent=None):
         super().__init__(label, parent)
         self._icon_kind = icon_kind
+        self._base_label = label
         self.setProperty("class", "nav-item")
         self.setIcon(_vector_icon(icon_kind, "#a1a1aa"))
         self.setIconSize(QSize(16, 16))
@@ -88,8 +89,33 @@ class _NavButton(QPushButton):
         self.setFixedHeight(34)
         self.setCursor(Qt.PointingHandCursor)
 
+        self._badge_lbl = QLabel(self)
+        self._badge_lbl.setAlignment(Qt.AlignCenter)
+        self._badge_lbl.setVisible(False)
+        self._badge_lbl.setStyleSheet(
+            "background:#ef4444;color:#ffffff;font-size:10px;font-weight:700;"
+            "border-radius:8px;padding:0 4px;"
+        )
+
     def set_icon_color(self, color: str):
         self.setIcon(_vector_icon(self._icon_kind, color))
+
+    def set_badge_count(self, count: int):
+        if count > 0:
+            self._badge_lbl.setText(str(count if count < 100 else "99+"))
+            self._badge_lbl.adjustSize()
+            w = max(16, self._badge_lbl.width() + 2)
+            self._badge_lbl.setFixedSize(w, 16)
+            self._badge_lbl.move(max(0, self.width() - w - 4), 3)
+            self._badge_lbl.setVisible(True)
+        else:
+            self._badge_lbl.setVisible(False)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._badge_lbl.isVisible():
+            w = self._badge_lbl.width()
+            self._badge_lbl.move(max(0, self.width() - w - 4), 3)
 
 
 class Sidebar(QWidget):
@@ -311,12 +337,14 @@ class Sidebar(QWidget):
 
         links = [
             ("AI Model & Speed", "Pick a model, speed mode, and GPU usage", "Model"),
+            ("Memory", "Review and manage saved user memories", "Memory"),
             ("Appearance", "Light/dark theme, accent color, font size", "Appearance"),
             ("Hardware & Auto-Tune", "Detect GPU/RAM and optimize settings", "Hardware"),
             ("Document Library", "Manage local folders for file answers", "Files"),
             ("Tools & Connectors (MCP)", "Connect local tools and folders", "MCP"),
             ("API Server", "OpenAI-compatible local server", "API Server"),
         ]
+        self._settings_link_btns: dict[str, QPushButton] = {}
         for label, tooltip, section in links:
             btn = QPushButton(label)
             btn.setProperty("class", "nav-item")
@@ -326,6 +354,7 @@ class Sidebar(QWidget):
             btn.setAccessibleName(f"Open {label} settings")
             btn.setProperty("settings_section", section)
             btn.clicked.connect(lambda _, s=section: self._emit_settings_section(s))
+            self._settings_link_btns[section.lower()] = btn
             layout.addWidget(btn)
 
         open_all = QPushButton("Open All Settings...")
@@ -409,6 +438,15 @@ class Sidebar(QWidget):
     def set_simple_mode(self, simple: bool):
         self._simple_mode = simple
         self._branch_heading.setText("DRAFTS" if simple else "BRANCHES")
+
+    def set_badge(self, key: str, count: int):
+        """Show a compact pending count badge on a named sidebar destination."""
+        k = key.lower()
+        if k == "memory":
+            self._nav_settings.set_badge_count(count)
+            mem_btn = self._settings_link_btns.get("memory")
+            if mem_btn is not None:
+                mem_btn.setText(f"Memory ({count} pending)" if count > 0 else "Memory")
 
     def set_model_label(self, text: str):
         self.model_label.setText(text)

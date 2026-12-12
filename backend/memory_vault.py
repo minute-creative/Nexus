@@ -8,8 +8,10 @@ decrypted on read. The salt is stored once in ~/.nexus/memory/.salt.
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
+import uuid
 from datetime import datetime, UTC
 from pathlib import Path
 
@@ -49,6 +51,7 @@ class MemoryVault:
         self.path = Path(vault_path) if vault_path else Path.home() / ".nexus" / "memory"
         self.path.mkdir(parents=True, exist_ok=True)
         (self.path / "custom").mkdir(exist_ok=True)
+        self._pending_path = self.path / "pending.json"
         self._fernet = None   # cryptography.fernet.Fernet instance or None
         self._ensure_default_files()
         self._index: dict[str, set[str]] | None = None
@@ -263,6 +266,100 @@ class MemoryVault:
             if facts:
                 result[cat] = facts
         return result
+
+    def build_context(self, max_chars: int = 800) -> str:
+        """Build a concise system-prompt summary of approved memories."""
+        memories = self.all_memories()
+        if not memories:
+            return ""
+        lines = ["What I know about the user:"]
+        length = len(lines[0])
+        for _cat, facts in memories.items():
+            for fact in facts:
+                entry = f"- {fact}"
+                if length + 1 + len(entry) > max_chars:
+                    return "\n".join(lines) if len(lines) > 1 else ""
+                lines.append(entry)
+                length += 1 + len(entry)
+        return "\n".join(lines) if len(lines) > 1 else ""
+
+    # ── Pending Approval Queue ──────────────────────────────────────────────
+
+    def _load_pending_raw(self) -> list[dict]:
+        try:
+            if not self._pending_path.exists():
+                return []
+            data = json.loads(self._pending_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save_pending_raw(self, entries: list[dict]) -> None:
+        try:
+            self._pending_path.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def add_pending(self, category: str, fact: str, source_conv_id: str = "") -> str:
+        fact = fact.strip()
+        if not fact:
+            return ""
+        if self._is_duplicate(category, fact):
+            return ""
+        entries = self._load_pending_raw()
+        cat_norm = category.strip().lower() or "facts"
+        fact_norm = fact.lower()
+        for existing in entries:
+            if (
+                existing.get("status") == "pending"
+                and existing.get("category", "").lower() == cat_norm
+                and existing.get("fact", "").strip().lower() == fact_norm
+            ):
+                return existing.get("id", "")
+        pid = uuid.uuid4().hex
+        entries.append(
+            {
+                "id": pid,
+                "category": cat_norm,
+                "fact": fact,
+                "conv": source_conv_id,
+                "ts": datetime.now(UTC).isoformat(),
+                "status": "pending",
+            }
+        )
+        self._save_pending_raw(entries)
+        return pid
+
+    def list_pending(self) -> list[dict]:
+        entries = self._load_pending_raw()
+        pending = [e for e in entries if e.get("status") == "pending"]
+        return list(reversed(pending))
+
+    def approve(self, pending_id: str) -> bool:
+        entries = self._load_pending_raw()
+        for entry in entries:
+            if entry.get("id") == pending_id and entry.get("status") == "pending":
+                self.remember(
+                    entry.get("category", "facts"),
+                    entry.get("fact", ""),
+                    entry.get("conv", ""),
+                )
+                entry["status"] = "approved"
+                self._save_pending_raw(entries)
+                return True
+        return False
+
+    def reject(self, pending_id: str) -> bool:
+        entries = self._load_pending_raw()
+        for entry in entries:
+            if entry.get("id") == pending_id and entry.get("status") == "pending":
+                entry["status"] = "rejected"
+                self._save_pending_raw(entries)
+                return True
+        return False
+
+    def pending_count(self) -> int:
+        return len(self.list_pending())
 
     # ── File I/O (encryption-aware) ─────────────────────────────────────────
 

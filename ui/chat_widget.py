@@ -758,13 +758,26 @@ class _PrepareTurnWorker(QThread):
             else:
                 prompt_msgs = [{"role": "system", "content": persona}] + prompt_msgs
 
-        if self._memory_vault:
+        mem_enabled = self._sm.get("memory_in_context", True)
+        if not isinstance(mem_enabled, bool):
+            mem_enabled = True
+        if self._memory_vault and mem_enabled:
             base_sys = (
                 prompt_msgs[0]["content"]
                 if prompt_msgs and prompt_msgs[0].get("role") == "system"
                 else ""
             )
+            before_len = len(base_sys)
             prompt_msgs = inject_into_messages(prompt_msgs, self._memory_vault, text, base_sys)
+            after_sys = prompt_msgs[0]["content"] if prompt_msgs and prompt_msgs[0].get("role") == "system" else ""
+            if len(after_sys) == before_len and hasattr(self._memory_vault, "build_context"):
+                ctx = self._memory_vault.build_context(800)
+                if ctx:
+                    if prompt_msgs and prompt_msgs[0].get("role") == "system":
+                        prompt_msgs[0] = dict(prompt_msgs[0])
+                        prompt_msgs[0]["content"] = ctx + "\n\n" + prompt_msgs[0]["content"]
+                    else:
+                        prompt_msgs = [{"role": "system", "content": ctx}] + prompt_msgs
 
         if self._rag_engine:
             try:
@@ -897,6 +910,7 @@ class ChatWidget(QWidget):
     tps_updated = Signal(float)
     artifact_ready = Signal(str, str)
     open_settings_requested = Signal()
+    memories_pending = Signal(int)
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
@@ -1857,8 +1871,11 @@ class ChatWidget(QWidget):
             return
         vault = self._memory_vault
         mm = self._mm
+        conv_id = self._conv.get("id", "") if self._conv else ""
 
         class _ExtractWorker(QThread):
+            done = Signal(int)
+
             def run(self_):
                 try:
                     output = mm.complete(
@@ -1866,7 +1883,12 @@ class ChatWidget(QWidget):
                         {"max_tokens": 200, "temperature": 0.2},
                     )
                     for fact in parse_extracted_facts(output):
-                        vault.remember("facts", fact)
+                        if hasattr(vault, "add_pending"):
+                            vault.add_pending("facts", fact, conv_id)
+                        else:
+                            vault.remember("facts", fact)
+                    if hasattr(vault, "pending_count"):
+                        self_.done.emit(vault.pending_count())
                 except Exception:
                     pass
 
@@ -1874,6 +1896,7 @@ class ChatWidget(QWidget):
         if prev is not None and prev.isRunning():
             return
         self._extract_worker = _ExtractWorker(self)
+        self._extract_worker.done.connect(self.memories_pending.emit)
         self._extract_worker.start()
 
     def _on_error(self, msg: str):

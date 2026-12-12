@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QStatusBar, QInputDialog, QMessageBox, QFileDialog,
     QMenu, QComboBox, QLabel,
 )
-from PySide6.QtCore import Qt, QTimer, QByteArray
+from PySide6.QtCore import Qt, QTimer, QByteArray, Signal
 from PySide6.QtGui import QKeySequence, QAction, QShortcut
 
 from ui.sidebar import Sidebar
@@ -66,6 +66,8 @@ from backend.computer_use import ComputerUseRunner, ComputerUseWorker
 
 
 class MainWindow(QMainWindow):
+    memories_pending = Signal(int)
+
     def __init__(self, model_manager, settings_manager, context_manager, mcp_manager,
                  project_manager: ProjectManager):
         super().__init__()
@@ -155,6 +157,10 @@ class MainWindow(QMainWindow):
         self._sync_manager.status_changed.connect(self._sync_dot.set_status)
         self.chat.set_memory_vault(self._memory_vault)
         self.chat.conversation_finished.connect(self._on_conversation_finished)
+        self.memories_pending.connect(lambda n: self.sidebar.set_badge("memory", n))
+        self.chat.memories_pending.connect(self.memories_pending.emit)
+        if hasattr(self._memory_vault, "pending_count"):
+            self.sidebar.set_badge("memory", self._memory_vault.pending_count())
 
         # Profiles
         self._profile_mgr = ProfileManager()
@@ -1013,6 +1019,10 @@ class MainWindow(QMainWindow):
         dlg.mcp_connect_requested.connect(self._mcp_connect)
         dlg.mcp_disconnect_requested.connect(self._mcp_disconnect)
         dlg.file_query_requested.connect(lambda q, _ctx: self.chat.send_message(q))
+        if hasattr(self._memory_vault, "pending_count"):
+            dlg.finished.connect(
+                lambda _res: self.sidebar.set_badge("memory", self._memory_vault.pending_count())
+            )
         return dlg
 
     def _open_settings_tab(self, tab_name: str):
@@ -1356,26 +1366,34 @@ class MainWindow(QMainWindow):
         self._tray.set_status(f"Sync: {status}")
 
     def _extract_memories_async(self, messages: list):
-        """Run memory extraction in a background QThread (non-blocking)."""
+        """Run memory extraction in a background QThread and queue for user approval."""
         from PySide6.QtCore import QThread
 
         mm = self._mm
         extractor = self._memory_extractor
         vault = self._memory_vault
+        conv_id = self._conv.get("id", "") if getattr(self, "_conv", None) else ""
 
         class _MemExtractWorker(QThread):
+            done = Signal(int)
+
             def run(self_):
                 try:
                     facts = extractor.extract(messages, mm)
                     for item in facts:
-                        vault.remember(
-                            item.get("category", "facts"),
-                            item.get("fact", ""),
-                        )
+                        cat = item.get("category", "facts")
+                        fact = item.get("fact", "")
+                        if hasattr(vault, "add_pending"):
+                            vault.add_pending(cat, fact, conv_id)
+                        else:
+                            vault.remember(cat, fact)
+                    if hasattr(vault, "pending_count"):
+                        self_.done.emit(vault.pending_count())
                 except Exception:
                     pass
 
-        self._mem_extract_worker = _MemExtractWorker()
+        self._mem_extract_worker = _MemExtractWorker(self)
+        self._mem_extract_worker.done.connect(self.memories_pending.emit)
         self._mem_extract_worker.start()
 
     def _index_conversation(self, conv: dict):

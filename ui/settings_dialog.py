@@ -1060,7 +1060,7 @@ class SettingsDialog(QDialog):
     def _build_memory_tab(self):
         from ui.memory_panel import MemoryPanel
         if self._memory_vault:
-            w = MemoryPanel(self._memory_vault)
+            w = MemoryPanel(self._memory_vault, settings_manager=self._sm)
         else:
             w = QWidget()
             lyt = QVBoxLayout(w)
