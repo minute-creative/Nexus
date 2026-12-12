@@ -1,7 +1,10 @@
+import io
 import os
 import uuid
 from pathlib import Path
 from typing import Optional
+
+_KV_MAGIC = b"NXKVNPZ1"
 
 
 class ContextManager:
@@ -17,16 +20,48 @@ class ContextManager:
         state = model_manager.save_state()
         if state:
             path = self.kv_dir / f"{conv_id}_{branch}.bin"
-            with open(path, "wb") as f:
-                f.write(state)
+            if isinstance(state, (bytes, bytearray, memoryview)):
+                payload = bytes(state)
+            elif hasattr(state, "llama_state") and hasattr(state, "input_ids"):
+                import numpy as np
+
+                buf = io.BytesIO()
+                np.savez(
+                    buf,
+                    input_ids=state.input_ids,
+                    scores=state.scores,
+                    n_tokens=np.array([int(state.n_tokens)], dtype=np.int64),
+                    llama_state=np.frombuffer(state.llama_state, dtype=np.uint8),
+                    llama_state_size=np.array([int(state.llama_state_size)], dtype=np.int64),
+                    seed=np.array([int(state.seed)], dtype=np.int64),
+                )
+                payload = _KV_MAGIC + buf.getvalue()
+            else:
+                raise TypeError(f"Unsupported KV state type: {type(state).__name__}")
+            path.write_bytes(payload)
         model_manager.reset_kv()
 
     def load_kv(self, model_manager, conv_id: str, branch: str = "main") -> bool:
         path = self.kv_dir / f"{conv_id}_{branch}.bin"
         if not path.exists():
             return False
-        with open(path, "rb") as f:
-            state = f.read()
+        raw = path.read_bytes()
+        if raw.startswith(_KV_MAGIC):
+            import numpy as np
+            from llama_cpp import LlamaState
+
+            buf = io.BytesIO(raw[len(_KV_MAGIC) :])
+            with np.load(buf, allow_pickle=False) as npz:
+                state = LlamaState(
+                    input_ids=npz["input_ids"],
+                    scores=npz["scores"],
+                    n_tokens=int(npz["n_tokens"][0]),
+                    llama_state=npz["llama_state"].tobytes(),
+                    llama_state_size=int(npz["llama_state_size"][0]),
+                    seed=int(npz["seed"][0]),
+                )
+        else:
+            state = raw
         model_manager.load_state(state)
         return True
 

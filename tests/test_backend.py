@@ -152,6 +152,29 @@ class TestContextManager:
         self.cm.clear_all_kv()
         assert self.cm.kv_disk_usage_mb() == 0
 
+    def test_save_and_load_kv_llamastate(self):
+        import numpy as np
+        from llama_cpp import LlamaState
+
+        state = LlamaState(
+            input_ids=np.array([10, 20], dtype=np.intc),
+            scores=np.array([[0.5, 0.5]], dtype=np.single),
+            n_tokens=2,
+            llama_state=b"\x01\x02\x03",
+            llama_state_size=3,
+            seed=99,
+        )
+        mm = MagicMock()
+        mm.save_state.return_value = state
+        self.cm.save_kv(mm, "conv1", "main")
+        loaded = []
+        mm.load_state.side_effect = loaded.append
+        assert self.cm.load_kv(mm, "conv1", "main")
+        assert isinstance(loaded[0], LlamaState)
+        assert loaded[0].n_tokens == 2
+        assert loaded[0].llama_state == b"\x01\x02\x03"
+        assert loaded[0].seed == 99
+
     def test_should_compress_below_threshold(self):
         mm = MagicMock()
         mm.context_info.return_value = {"used": 100, "total": 4096, "ratio": 0.02}
