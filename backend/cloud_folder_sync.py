@@ -53,7 +53,7 @@ def enable_cloud_sync(cloud_folder: Path, nexus_root: Path | None = None) -> boo
         src = root / dir_name
         dst = vault / dir_name
 
-        if src.is_symlink():
+        if src.is_symlink() or (hasattr(src, "is_junction") and src.is_junction()):
             continue  # already linked
 
         if src.exists():
@@ -103,8 +103,11 @@ def disable_cloud_sync(nexus_root: Path | None = None) -> bool:
     for dir_name in NexusDataLayout.SYNCED_DIRS:
         link = root / dir_name
         dst  = vault / dir_name
-        if link.is_symlink():
-            link.unlink()
+        if link.is_symlink() or (hasattr(link, "is_junction") and link.is_junction()):
+            try:
+                link.unlink()
+            except OSError:
+                os.rmdir(link)
             if dst.exists():
                 shutil.copytree(str(dst), str(link))
 
