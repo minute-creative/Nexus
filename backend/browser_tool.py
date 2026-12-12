@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 from typing import Optional, Callable
 
 from PySide6.QtCore import QThread, Signal
@@ -185,3 +186,57 @@ class BrowserAgentWorker(QThread):
             self.finished.emit("Stopped.")
         except Exception as e:
             self.error.emit(str(e))
+
+
+# ── Web Page Reader ──────────────────────────────────────────────────────────
+
+class WebPageReader:
+    """Fetch a URL and return clean readable text, no browser required."""
+
+    _STRIP_TAGS = re.compile(r"<(script|style|nav|footer|header|aside)[^>]*>.*?</\1>", re.S | re.I)
+    _TAGS = re.compile(r"<[^>]+>")
+    _MULTI_NL = re.compile(r"\n{3,}")
+
+    def __init__(self, max_chars: int = 12_000):
+        self.max_chars = max_chars
+
+    def fetch(self, url: str, timeout: int = 15) -> dict:
+        """Return {"url", "title", "text", "error"}.  error is "" on success."""
+        import httpx
+        try:
+            headers = {"User-Agent": "Mozilla/5.0 (compatible; Nexus/1.0)"}
+            resp = httpx.get(url, headers=headers, timeout=timeout, follow_redirects=True)
+            resp.raise_for_status()
+        except Exception as e:
+            return {"url": url, "title": "", "text": "", "error": str(e)}
+
+        html = resp.text
+        title = ""
+        m = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+        if m:
+            title = re.sub(r"\s+", " ", self._TAGS.sub("", m.group(1))).strip()
+
+        # Strip noisy sections, then all tags
+        cleaned = self._STRIP_TAGS.sub("", html)
+        text = self._TAGS.sub(" ", cleaned)
+        # Decode HTML entities
+        import html as html_lib
+        text = html_lib.unescape(text)
+        # Collapse whitespace
+        text = re.sub(r"[ \t]+", " ", text)
+        text = self._MULTI_NL.sub("\n\n", re.sub(r" *\n *", "\n", text)).strip()
+
+        return {
+            "url": resp.url,
+            "title": title,
+            "text": text[: self.max_chars],
+            "error": "",
+        }
+
+    def to_prompt(self, url: str) -> str:
+        """Fetch URL and format as a system-prompt-ready block."""
+        result = self.fetch(url)
+        if result["error"]:
+            return f"[Could not fetch {url}: {result['error']}]"
+        header = f"[Web page: {result['title'] or result['url']}]\n"
+        return header + result["text"]

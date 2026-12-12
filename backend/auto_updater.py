@@ -21,12 +21,15 @@ RELEASES_PAGE = "https://github.com/minute-creative/Nexus/releases/latest"
 
 
 class UpdateInfo:
-    def __init__(self, tag: str, name: str, notes: str, download_url: str, exe_size: int):
+    def __init__(self, tag: str, name: str, notes: str, download_url: str, exe_size: int,
+                 exe_name: str = "", expected_sha: str = ""):
         self.tag = tag
         self.name = name
         self.notes = notes
         self.download_url = download_url
         self.exe_size = exe_size
+        self.exe_name = exe_name
+        self.expected_sha = expected_sha   # SHA-256 from the release manifest, if any
 
 
 class UpdateChecker(QThread):
@@ -59,17 +62,24 @@ class UpdateChecker(QThread):
             assets = data.get("assets", [])
             download_url = ""
             exe_size = 0
+            exe_name = ""
+            manifest_url = ""
 
             for a in assets:
-                if a.get("name", "").lower().endswith(".exe"):
+                an = a.get("name", "")
+                if an.lower().endswith(".exe") and not download_url:
                     download_url = a.get("browser_download_url", "")
                     exe_size = a.get("size", 0)
-                    break
+                    exe_name = an
+                if an.lower() == "sha256sums.txt":
+                    manifest_url = a.get("browser_download_url", "")
 
             if not download_url:
                 download_url = RELEASES_PAGE
 
-            info = UpdateInfo(tag, name, notes, download_url, exe_size)
+            expected_sha = _fetch_expected_sha(manifest_url, exe_name) if manifest_url else ""
+
+            info = UpdateInfo(tag, name, notes, download_url, exe_size, exe_name, expected_sha)
             self.update_available.emit(info)
 
         except Exception as e:
@@ -81,10 +91,11 @@ class UpdateDownloader(QThread):
     finished = Signal(str)        # path to downloaded exe
     error = Signal(str)
 
-    def __init__(self, url: str, expected_size: int = 0):
+    def __init__(self, url: str, expected_size: int = 0, expected_sha: str = ""):
         super().__init__()
         self.url = url
         self.expected_size = expected_size
+        self.expected_sha = (expected_sha or "").lower().strip()
 
     def run(self):
         temp_dir = Path(tempfile.gettempdir()) / "nexus_update"
@@ -104,11 +115,21 @@ class UpdateDownloader(QThread):
                         self.progress.emit(downloaded, total)
 
             part.rename(dest)
-            # SHA-256 logged for future verification against a release manifest.
-            # TODO: fetch sha256sums.txt from the GitHub release, parse the .exe
-            # line, assert match, and raise ValueError on mismatch.
-            sha = hashlib.sha256(dest.read_bytes()).hexdigest()
-            print(f"[updater] downloaded {dest.name} SHA-256={sha}")
+            # Integrity check: verify the downloaded exe against the SHA-256 from the
+            # release manifest before it is ever executed. Fail closed on mismatch.
+            sha = hashlib.sha256(dest.read_bytes()).hexdigest().lower()
+            if self.expected_sha:
+                if sha != self.expected_sha:
+                    dest.unlink(missing_ok=True)
+                    self.error.emit(
+                        "Update rejected: the downloaded file failed its integrity "
+                        "check (SHA-256 mismatch). It was deleted and NOT run."
+                    )
+                    return
+            else:
+                # No manifest published for this release — cannot verify integrity.
+                print(f"[updater] WARNING: no SHA-256 manifest to verify {dest.name} "
+                      f"(got {sha})")
             self.finished.emit(str(dest))
 
         except Exception as e:
@@ -118,6 +139,27 @@ class UpdateDownloader(QThread):
                 except Exception:
                     pass
             self.error.emit(str(e))
+
+
+def _fetch_expected_sha(manifest_url: str, exe_name: str) -> str:
+    """Fetch and parse a sha256sums.txt manifest; return the SHA-256 for *exe_name*.
+
+    Manifest format is the standard `sha256sum` output: `<hex>  <filename>` per line.
+    Returns "" if the manifest can't be fetched or the file isn't listed.
+    """
+    if not manifest_url or not exe_name:
+        return ""
+    try:
+        resp = httpx.get(manifest_url, timeout=10, follow_redirects=True)
+        if resp.status_code != 200:
+            return ""
+        for line in resp.text.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[-1].lstrip("*") == exe_name:
+                return parts[0].lower()
+    except Exception:
+        pass
+    return ""
 
 
 def apply_update(new_exe_path: str):

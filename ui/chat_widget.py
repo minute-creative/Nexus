@@ -645,6 +645,7 @@ class ChatWidget(QWidget):
     generation_state_changed = Signal(bool)  # True=started, False=finished
     conversation_finished = Signal(list)     # all messages after a generation completes
     tps_updated = Signal(float)              # tokens/sec after each generation
+    artifact_ready = Signal(str, str)         # (artifact_type, content) when model outputs an artifact block
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
         super().__init__(parent)
@@ -821,7 +822,7 @@ class ChatWidget(QWidget):
         self._search_bar.setVisible(False)
         layout.addWidget(self._search_bar)
 
-        from PySide6.QtGui import QShortcut
+        from PySide6.QtGui import QShortcut, QKeySequence
         QShortcut(QKeySequence("Ctrl+F"), self, self._open_search)
 
         # ── Input area
@@ -846,7 +847,9 @@ class ChatWidget(QWidget):
             ("Bullet pts", "Please rewrite your last response as bullet points."),
             ("Explain simply", "Please explain that as simply as possible, like I'm new to this topic."),
         ]
-        saved = self._sm.get("pinned_prompts", [p[1] for p in default_prompts])
+        saved = self._sm.get("pinned_prompts", None)
+        if not isinstance(saved, list):
+            saved = [p[1] for p in default_prompts]
         for i, (label, text) in enumerate(default_prompts):
             pbtn = QPushButton(label)
             pbtn.setFixedHeight(24)
@@ -1561,6 +1564,13 @@ class ChatWidget(QWidget):
             user_text = user_msg.get("content", "") if isinstance(user_msg.get("content"), str) else ""
             if self._extract_turn_counter % 5 == 0 and should_extract(user_text + " " + full_text):
                 self._run_memory_extraction(new_messages)
+
+        # Emit artifact signal if the response contains an artifact block
+        from ui.canvas_panel import extract_artifacts
+        artifacts = extract_artifacts(full_text)
+        if artifacts:
+            a = artifacts[0]
+            self.artifact_ready.emit(a['type'], a['content'])
 
         # Notify parent so it can run async memory extraction + style learning
         self.conversation_finished.emit(new_messages)

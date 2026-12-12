@@ -175,6 +175,13 @@ class FinetuneWorker(QThread):
 
         self._proc.wait()
         if self._proc.returncode == 0:
+            try:
+                from backend.adapter_vault import encrypt_adapter_dir
+                n = encrypt_adapter_dir(self._config.output_dir)
+                if n:
+                    self.log_line.emit(f"Encrypted {n} adapter file(s) at rest.")
+            except Exception as e:
+                self.log_line.emit(f"Warning: could not encrypt adapter: {e}")
             self.finished.emit(True, str(self._config.output_dir))
         else:
             self.finished.emit(False, "Training failed — check logs above")

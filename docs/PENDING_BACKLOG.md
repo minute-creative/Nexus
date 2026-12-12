@@ -77,3 +77,36 @@ Items intentionally deferred — complex, platform-specific, or requires externa
 **Why deferred:** Requires either MAPI (Outlook COM automation) or the Windows.ApplicationModel.Appointments API (WinRT), both Windows-only and version-sensitive.
 
 **Effort:** Medium.
+
+---
+
+## ~~Packaged exe — WinError 3 on model load~~ (RESOLVED 2026-12-12)
+
+**What:** The PyInstaller onefile exe fails to load a model with
+`[WinError 3] The system cannot find the path specified: 'C:\Users\...\AppData\Local\Temp\...'`.
+Loading the same model from source (`python main.py` with full `requirements.txt`)
+works, and `tools/bench.py` loads it too — so the model and llama_cpp are fine.
+The failure is exe-only: a file the onefile references under its `_MEI` unpack dir
+was not bundled.
+
+**Why open:** Needs the full (untruncated) error path from the exe to name the exact
+missing file; the windowed exe truncates it in the status label.
+
+**Effort:** Low once the path is known — a one-line `--add-binary`/`--collect-*` spec
+entry + a cached rebuild (~15 min).
+
+**Blocks:** distribution of the packaged app. From-source run is the interim path.
+
+## Code signing (2026-12-12)
+
+See `docs/CODE_SIGNING.md`. Exes are unsigned → SmartScreen warning. Post-2023
+OV/EV keys are non-exportable; recommended CI route is Azure Trusted Signing
+(~$10/mo, HSM-backed, six GitHub secrets). Workflow signing step needs a one-line
+swap to `azure/trusted-signing-action`.
+
+## CUDA path-gate only applies post-merge (2026-12-12)
+
+`dorny/paths-filter` on a PR diffs against the base branch, so on a long-lived
+feature branch the workflow file always looks "changed" and CUDA always builds.
+The wheel cache keeps those builds cheap. The gate's skip behavior starts working
+once the branch merges to main.

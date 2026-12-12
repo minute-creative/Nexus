@@ -1,0 +1,184 @@
+name: Nuitka Build (hardened)
+
+# Compiles Nexus to native code with Nuitka (Python -> C -> machine code), which
+# removes the easily-decompilable bytecode that PyInstaller ships. This raises the
+# cost of reverse engineering substantially. It does NOT make the code impossible
+# to reverse — no Python packaging can — but there is no .pyc to extract and
+# decompile the way there is with the PyInstaller builds.
+#
+# Additive: the PyInstaller ci.yml / build.yml pipelines are untouched. This runs
+# only on manual dispatch and on nuitka-* tags, so it does not slow normal CI.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['nuitka-*']
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-nuitka:
+    name: Windows Nuitka Build (${{ matrix.variant }})
+    runs-on: windows-2022
+    # Code-signing secrets (optional). Set these in repo Settings -> Secrets to
+    # enable Authenticode signing: WINDOWS_CERT_PFX_BASE64 (base64 of your .pfx)
+    # and WINDOWS_CERT_PASSWORD. Without them the signing step is skipped and an
+    # unsigned exe is produced.
+    env:
+      CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: CPU
+            exe_name: Nexus-CPU
+            llama_install: "pip install llama-cpp-python --no-cache-dir"
+          - variant: Vulkan
+            exe_name: Nexus-Vulkan
+            llama_install: "pip install llama-cpp-python --no-cache-dir --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan"
+          - variant: CUDA
+            exe_name: Nexus-CUDA
+            # Build from source (not the prebuilt wheel) for two reasons proven on
+            # real hardware: (1) the prebuilt cu124 wheel crashes with an illegal
+            # instruction on CPUs without AVX-512 (e.g. AMD Zen2) — GGML_NATIVE=off
+            # + AVX2 baseline fixes that; (2) we bundle the CUDA runtime DLLs in a
+            # later step so users don't need the CUDA Toolkit. Source build is slow
+            # (~20-40 min) and needs nvcc (installed in the CUDA-toolkit step).
+            llama_install: 'pip install ninja && set "CMAKE_GENERATOR=Ninja" && set "CMAKE_ARGS=-DGGML_CUDA=on -DGGML_AVX2=on -DGGML_AVX512=off -DGGML_NATIVE=off" && pip install llama-cpp-python --no-cache-dir --no-binary=llama-cpp-python'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install core dependencies
+        run: pip install PySide6 fastapi "uvicorn[standard]" pydantic httpx psutil playwright huggingface-hub cryptography nuitka
+        shell: cmd
+
+      - name: Install CUDA Toolkit (CUDA variant only)
+        if: matrix.variant == 'CUDA'
+        uses: Jimver/cuda-toolkit@v0.2.19
+        id: cuda-toolkit
+        with:
+          cuda: "12.4.0"
+          method: "network"
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "nvml_dev", "visual_studio_integration"]'
+
+      - name: Set up MSVC dev environment (CUDA variant only)
+        # The CUDA variant builds llama-cpp-python from source, which needs the
+        # MSVC C/C++ compiler (cl.exe/nmake) on PATH. Without this, CMake fails
+        # with "CMakeDetermineCompilerId ... Configuring incomplete" and falls
+        # back to NMake with no compiler. windows-latest ships VS2022 but the
+        # dev env must be activated for the compiler to be found.
+        if: matrix.variant == 'CUDA'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install llama-cpp-python (${{ matrix.variant }})
+        run: ${{ matrix.llama_install }}
+        shell: cmd
+        continue-on-error: true
+
+      - name: Bundle CUDA runtime DLLs into llama_cpp (CUDA variant only)
+        # The CUDA build links against cudart/cublas, which are NOT on an end
+        # user's machine (the GeForce driver doesn't ship them). Copy them next to
+        # the other llama_cpp native libs so --include-package-data=llama_cpp
+        # bundles them into the exe and it runs without the CUDA Toolkit installed.
+        if: matrix.variant == 'CUDA'
+        run: |
+          # Locate the package dir WITHOUT importing llama_cpp: importing it loads
+          # llama.dll, which fails here precisely because the CUDA runtime DLLs this
+          # step is about to copy are not present yet (chicken-and-egg). find_spec
+          # resolves the path without executing the package.
+          $lib = python -c "import importlib.util, os; s = importlib.util.find_spec('llama_cpp'); print(os.path.join(os.path.dirname(s.origin), 'lib'))"
+          Write-Host "llama_cpp lib dir: $lib"
+          $bin = Join-Path $env:CUDA_PATH "bin"
+          Get-ChildItem $bin -Filter "cudart64_*.dll" | Copy-Item -Destination $lib -Force
+          Get-ChildItem $bin -Filter "cublas64_*.dll" | Copy-Item -Destination $lib -Force
+          Get-ChildItem $bin -Filter "cublasLt64_*.dll" | Copy-Item -Destination $lib -Force
+          Get-ChildItem $lib -Filter "*.dll" | Select-Object Name, Length
+        shell: pwsh
+
+      - name: Install audio / transcription dependencies
+        run: pip install faster-whisper sounddevice soundfile
+        shell: cmd
+        continue-on-error: true
+
+      - name: Compile with Nuitka
+        # --enable-plugin=pyside6 is required for Qt.
+        # --include-package pulls in our own code plus packages whose imports are
+        #   done lazily at runtime (Nuitka's static analysis would otherwise miss
+        #   them): uvicorn/fastapi internals, llama_cpp, huggingface_hub, whisper.
+        # --include-package-data=llama_cpp bundles its compiled .dll/.pyd + libs.
+        # --windows-console-mode=disable makes it a windowed GUI app (no console).
+        # --assume-yes-for-downloads lets Nuitka fetch its C toolchain unattended.
+        run: >
+          python -m nuitka
+          --standalone
+          --onefile
+          --assume-yes-for-downloads
+          --enable-plugin=pyside6
+          --windows-console-mode=disable
+          --lto=yes
+          --python-flag=no_docstrings
+          --output-filename=${{ matrix.exe_name }}.exe
+          --include-package=backend
+          --include-package=ui
+          --include-package=config
+          --include-package=uvicorn
+          --include-package=fastapi
+          --include-package=starlette
+          --include-package=anyio
+          --include-package=huggingface_hub
+          --include-package=llama_cpp
+          --include-package-data=llama_cpp
+          --include-package=faster_whisper
+          --include-package=ctranslate2
+          --include-package=sounddevice
+          --include-package=soundfile
+          --include-package=cryptography
+          --nofollow-import-to=pytest
+          --nofollow-import-to=*.tests
+          --output-dir=dist
+          main.py
+        shell: cmd
+
+      - name: Verify exe exists
+        run: |
+          if exist dist\${{ matrix.exe_name }}.exe (
+            echo NUITKA BUILD SUCCESS - ${{ matrix.variant }}
+            dir dist\${{ matrix.exe_name }}.exe
+          ) else (
+            echo NUITKA BUILD FAILED - exe not found
+            exit /b 1
+          )
+        shell: cmd
+
+      - name: Sign executable (Authenticode)
+        # Authenticode is the real anti-tamper / anti-rebuild mechanism: Windows
+        # verifies the signature, and any modification to the exe invalidates it.
+        # A DIY self-hash check in the app would be trivially patched out, so this
+        # is the mechanism we rely on. Skipped cleanly when no cert is configured.
+        if: ${{ env.CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool sign /f $pfx /p $env:CERT_PASSWORD `
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+            "dist\${{ matrix.exe_name }}.exe"
+          Remove-Item $pfx -Force
+          & $signtool verify /pa "dist\${{ matrix.exe_name }}.exe"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.exe_name }}-nuitka
+          path: dist/${{ matrix.exe_name }}.exe
+          retention-days: 30

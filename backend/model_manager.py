@@ -107,12 +107,8 @@ class LoadWorker(QThread):
             self._mm._model = Llama(**self._kwargs)
             self._mm._model_path = self._path
             self._mm._n_ctx = self._kwargs.get("n_ctx", 4096)
-            # Warmup: one forward pass to prime CUDA kernels and JIT paths.
-            # Cuts first-inference latency by ~20–40% on GPU.
-            try:
-                self._mm._model([1], max_tokens=1, echo=False)
-            except Exception:
-                pass  # warmup failure is non-fatal
+            # Prime GPU pipelines so the first real message isn't slow.
+            self._mm.warmup()
             self.finished.emit()
         except Exception as e:
             self.error.emit(str(e))
@@ -206,6 +202,29 @@ class ModelManager:
     def is_loaded(self) -> bool:
         return self._model is not None
 
+    def warmup(self) -> None:
+        """Prime GPU shader / kernel compilation so the user's first real
+        message isn't slow. On Vulkan especially, pipelines compile lazily on
+        first use; a short prompt plus a couple of generated tokens exercises
+        both the prompt-eval (batch) and single-token decode paths, which use
+        different pipelines. Non-fatal and resets context afterwards so it does
+        not pollute the first conversation.
+        """
+        if self._model is None:
+            return
+        try:
+            self._model.reset()
+            # A few prompt tokens compile the batch pipelines; max_tokens>1
+            # compiles the decode pipeline.
+            self._model("The quick brown fox", max_tokens=2, echo=False)
+        except Exception:
+            pass
+        finally:
+            try:
+                self._model.reset()
+            except Exception:
+                pass
+
     def current_path(self) -> str:
         return self._model_path
 
@@ -271,6 +290,8 @@ class ModelManager:
             raise
         self._model_path = path
         self._n_ctx = n_ctx
+        # Prime GPU pipelines so the first real message isn't slow.
+        self.warmup()
 
     def load_async(self, path: str, n_ctx: int = 4096, n_threads: int = 4,
                    n_gpu_layers: int = 0, n_batch: int = 512, n_threads_batch: int = 0,

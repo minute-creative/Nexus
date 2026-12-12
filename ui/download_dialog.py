@@ -115,7 +115,7 @@ class DownloadDialog(QDialog):
         form.setSpacing(8)
 
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText("https://huggingface.co/Qwen/Qwen3-8B-GGUF/blob/main/qwen3-8b-q4_k_m.gguf")
+        self.url_edit.setPlaceholderText("https://huggingface.co/Qwen/Qwen3-8B-GGUF/blob/main/Qwen3-8B-Q4_K_M.gguf")
         form.addRow("URL / repo path:", self.url_edit)
 
         self.filename_edit = QLineEdit()

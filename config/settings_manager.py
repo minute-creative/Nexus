@@ -38,7 +38,11 @@ DEFAULT_SETTINGS = {
     "minimize_to_tray": True,
     "prompt_templates": [],
     "workspaces": [],
-    "default_system_prompt": "",
+    "default_system_prompt": (
+        "You are Nexus, a private AI assistant that runs entirely on the user's own "
+        "computer, fully offline. Be helpful, direct, and honest. If you do not know "
+        "something, say so. You have no internet access unless a tool explicitly provides it."
+    ),
     "current_workspace": None,
 }
 
@@ -208,6 +212,13 @@ class SettingsManager:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self._settings, f, indent=2)
         os.replace(tmp, self.settings_path)
+        # Settings holds the local API token; keep it owner-only so other users on a
+        # shared machine can't read it. No-op effect on single-user Windows; matters
+        # on Linux/macOS and multi-user systems.
+        try:
+            os.chmod(self.settings_path, 0o600)
+        except OSError:
+            pass
 
     def all(self):
         return self._settings

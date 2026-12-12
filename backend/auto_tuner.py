@@ -176,11 +176,31 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
         result.explanation.append(f"GPU: {gpu.name} (VRAM unknown, using CPU)")
         return result
 
-    # Use live free VRAM so other running apps reduce our budget correctly
-    gpu_vram = _get_free_vram_mb(gpu_vram_total, hw.recommended_gpu_index)
-    result.explanation.append(
-        f"GPU: {gpu.name} ({gpu_vram} MB free / {gpu_vram_total} MB total VRAM)"
-    )
+    # Budget for GPU allocations (weights + KV + compute buffers).
+    if gpu.is_integrated:
+        # Unified memory: the GPU's "VRAM" is a slice of the SAME system RAM, not a
+        # separate pool (Apple Silicon, AMD APUs, Intel iGPU/Arc integrated).
+        # Budgeting against the nominal slice while the context path separately
+        # budgets against system RAM double-counts the same bytes and can
+        # over-commit the shared pool -> allocation failure or swapping. Budget
+        # against ACTUAL free system RAM (one pool), capped by the nominal slice
+        # the driver exposes. Hold back the same 2 GB reserve the context path uses.
+        shared_reserve = 2048
+        shared_free = max(0, ram_mb - shared_reserve)
+        gpu_vram = min(gpu_vram_total, shared_free)
+        result.explanation.append(
+            f"GPU: {gpu.name} INTEGRATED (unified memory) — budget {gpu_vram} MB "
+            f"= min({gpu_vram_total} MB slice, {shared_free} MB free RAM after "
+            f"{shared_reserve} MB reserve); shares one pool with the CPU, "
+            f"not a separate VRAM pool"
+        )
+    else:
+        # Discrete GPU: VRAM is its own pool. Use live free VRAM so other running
+        # apps reduce our budget correctly.
+        gpu_vram = _get_free_vram_mb(gpu_vram_total, hw.recommended_gpu_index)
+        result.explanation.append(
+            f"GPU: {gpu.name} ({gpu_vram} MB free / {gpu_vram_total} MB total VRAM)"
+        )
 
     if file_size_mb <= 0:
         # No model loaded yet — estimate a reasonable default
@@ -272,6 +292,32 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # Always use flash attention when offloading to GPU — saves ~20% VRAM on activations
     if result.n_gpu_layers > 0:
         result.flash_attn = True
+
+    # ── Context sizing for full GPU offload ───────────────────────────────
+    # The context block above bounds n_ctx by SYSTEM RAM. But when the model is
+    # fully offloaded, the KV cache lives in VRAM, not system RAM — so that bound
+    # is wrong and leaves context on the table (e.g. 2048 on an 8GB GPU). Re-size
+    # by VRAM headroom at the chosen KV precision. Only raises, never lowers.
+    if result.n_gpu_layers >= block_count and file_size_mb > 0:
+        kv_factor = {1: 1.0, 8: 0.5, 2: 0.25}.get(result.type_k, 1.0)
+        kv_f16_per_token_mb = (2 * block_count * embedding_dim * 2) / (1024 * 1024)
+        kv_per_token_mb = kv_f16_per_token_mb * kv_factor
+        # Reserve weights + driver overhead + a compute buffer (flash-attn, batch).
+        compute_reserve = max(256, int(gpu_vram * 0.08))
+        vram_for_kv = gpu_vram - overhead_mb - file_size_mb - compute_reserve
+        if vram_for_kv > 0 and kv_per_token_mb > 0:
+            max_ctx_by_vram = int(vram_for_kv / kv_per_token_mb)
+            vram_ctx = _snap_ctx(min(model_ctx_limit, max_ctx_by_vram))
+            if vram_ctx > max_ctx_by_vram and vram_ctx > 2048:
+                vram_ctx = _snap_ctx(max_ctx_by_vram >> 1)
+            if vram_ctx > result.n_ctx:
+                old = result.n_ctx
+                result.n_ctx = vram_ctx
+                result.explanation.append(
+                    f"Context raised {old} -> {result.n_ctx}: KV cache is in VRAM "
+                    f"when fully offloaded ({vram_for_kv} MB free for KV, "
+                    f"type_k={result.type_k})"
+                )
 
     return result
 

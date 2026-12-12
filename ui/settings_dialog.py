@@ -4,7 +4,9 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QLineEdit, QListWidget, QListWidgetItem,
     QGroupBox, QFormLayout, QDialogButtonBox, QColorDialog, QTextBrowser,
     QMessageBox, QSizePolicy, QSlider, QTextEdit,
+    QTableWidget, QTableWidgetItem, QHeaderView,
 )
+from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 
@@ -173,6 +175,7 @@ class SettingsDialog(QDialog):
         self._build_files_tab()
         self._build_agent_tab()
         self._build_persona_tab()
+        self._build_license_tab()
 
         btns = QDialogButtonBox(QDialogButtonBox.Close)
         btns.rejected.connect(self.reject)
@@ -365,6 +368,25 @@ class SettingsDialog(QDialog):
         info.setStyleSheet("color: #71717a; font-size: 12px;")
         layout.addWidget(info)
 
+        # ── Web UI (browser access) ──────────────────────────────────────────
+        web_grp = QGroupBox("Local Web UI")
+        wl = QVBoxLayout(web_grp)
+
+        self.web_lan_enabled = QCheckBox("Allow access from other devices on my network (LAN)")
+        self.web_lan_enabled.setChecked(self._sm.get("web_ui.lan_enabled", False))
+        wl.addWidget(self.web_lan_enabled)
+
+        web_note = QLabel(
+            "Off: the web UI is reachable only from this computer (safest).\n"
+            "On: phones/tablets on the same Wi-Fi can connect — they must enter the "
+            "API key above as an access token. The web UI never opens to the public "
+            "internet; for remote use, put your devices on a private VPN like Tailscale."
+        )
+        web_note.setWordWrap(True)
+        web_note.setStyleSheet("color: #71717a; font-size: 12px;")
+        wl.addWidget(web_note)
+        layout.addWidget(web_grp)
+
         btn_save = QPushButton("Save & Restart Server")
         btn_save.setProperty("class", "primary")
         btn_save.clicked.connect(self._save_api)
@@ -379,6 +401,7 @@ class SettingsDialog(QDialog):
         self._sm.set("api_server.enabled", enabled)
         self._sm.set("api_server.port", port)
         self._sm.set("api_server.api_key", self.api_key_edit.text())
+        self._sm.set("web_ui.lan_enabled", self.web_lan_enabled.isChecked())
         self.api_server_toggled.emit(enabled, port)
 
     def _build_mcp_tab(self):
@@ -802,6 +825,84 @@ class SettingsDialog(QDialog):
 
     # ── Sync tab ──────────────────────────────────────────────────────────────
 
+    def _build_license_tab(self):
+        w = QWidget()
+        lyt = QVBoxLayout(w)
+
+        status_box = QGroupBox("License status")
+        sb = QFormLayout(status_box)
+        self._lic_status = QLabel("—")
+        self._lic_status.setWordWrap(True)
+        sb.addRow(self._lic_status)
+        lyt.addWidget(status_box)
+
+        activate_box = QGroupBox("Activate")
+        ab = QVBoxLayout(activate_box)
+        ab.addWidget(QLabel("Paste your license key:"))
+        self._lic_input = QLineEdit()
+        self._lic_input.setPlaceholderText("xxxxx.xxxxx")
+        ab.addWidget(self._lic_input)
+        row = QHBoxLayout()
+        activate_btn = QPushButton("Activate")
+        activate_btn.clicked.connect(self._on_activate_license)
+        row.addWidget(activate_btn)
+        copy_id_btn = QPushButton("Copy my machine ID")
+        copy_id_btn.clicked.connect(self._on_copy_machine_id)
+        row.addWidget(copy_id_btn)
+        row.addStretch(1)
+        ab.addLayout(row)
+        ab.addWidget(QLabel(
+            "Give your machine ID to the seller only for a machine-locked license."))
+        lyt.addWidget(activate_box)
+        lyt.addStretch(1)
+
+        self._refresh_license_status()
+        self.tabs.addTab(w, "License")
+
+    def _refresh_license_status(self):
+        try:
+            from backend.license_manager import current_status
+            s = current_status()
+        except Exception as e:
+            self._lic_status.setText(f"Licensing unavailable: {e}")
+            return
+        reason = s.get("reason")
+        if s.get("licensed"):
+            exp = s.get("expires") or "never"
+            self._lic_status.setText(
+                f"Licensed to {s.get('name') or 'you'} — tier {s.get('tier')}, expires {exp}.")
+        elif reason == "no_public_key":
+            self._lic_status.setText("Licensing is not configured for this build.")
+        elif reason == "no_license":
+            self._lic_status.setText("Unlicensed (free mode). Paste a key below to activate.")
+        elif reason == "expired":
+            self._lic_status.setText("Your license has expired. Enter a renewed key.")
+        elif reason == "wrong_machine":
+            self._lic_status.setText("This license is locked to a different machine.")
+        else:
+            self._lic_status.setText(f"License not valid ({reason}).")
+
+    def _on_activate_license(self):
+        key = self._lic_input.text().strip()
+        if not key:
+            return
+        from backend.license_manager import save_license, verify_license
+        if save_license(key):
+            self._lic_input.clear()
+            self._refresh_license_status()
+            QMessageBox.information(self, "Activated", "License activated. Thank you!")
+        else:
+            _, _, reason = verify_license(key)
+            QMessageBox.warning(self, "Invalid license", f"Could not activate: {reason}.")
+
+    def _on_copy_machine_id(self):
+        from backend.license_manager import hardware_fingerprint
+        from PySide6.QtWidgets import QApplication
+        fp = hardware_fingerprint()
+        QApplication.clipboard().setText(fp)
+        QMessageBox.information(self, "Machine ID copied",
+                                f"Your machine ID has been copied:\n\n{fp}")
+
     def _build_sync_tab(self):
         from ui.sync_settings_panel import SyncSettingsPanel
         from ui.sync_status_widget import SyncStatusWidget
@@ -822,6 +923,146 @@ class SettingsDialog(QDialog):
             panel.import_requested.connect(self._on_import_vault)
         lyt.addWidget(panel, 1)
         self.tabs.addTab(wrapper, "Sync")
+
+        # ── Audit Log tab ─────────────────────────────────────────────────────
+        self._setup_audit_tab()
+
+        # ── Embeddings tab ────────────────────────────────────────────────────
+        self._setup_embeddings_tab()
+
+    def _setup_audit_tab(self):
+        from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QHeaderView
+        w = QWidget()
+        lyt = QVBoxLayout(w)
+        lyt.setSpacing(8)
+
+        info = QLabel(
+            "Append-only log of every interaction. "
+            "Stored at: " + str(Path.home() / ".nexus" / "audit.jsonl")
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet("color:#a1a1aa;font-size:12px;")
+        lyt.addWidget(info)
+
+        btn_row = QHBoxLayout()
+        btn_refresh = QPushButton("Refresh")
+        btn_export = QPushButton("Export CSV…")
+        btn_row.addWidget(btn_refresh)
+        btn_row.addWidget(btn_export)
+        btn_row.addStretch()
+        lyt.addLayout(btn_row)
+
+        self._audit_table = QTableWidget(0, 5)
+        self._audit_table.setHorizontalHeaderLabels(["Time", "Role", "Model", "Conv", "Preview"])
+        self._audit_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        self._audit_table.setStyleSheet(
+            "QTableWidget{background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;}"
+            "QHeaderView::section{background:#27272a;color:#a1a1aa;border:none;padding:4px;}"
+        )
+        lyt.addWidget(self._audit_table)
+
+        def refresh_audit():
+            try:
+                from backend.audit_log import AuditLog
+                log = AuditLog(Path.home() / ".nexus" / "audit.jsonl")
+                entries = log.read_entries(limit=200)
+                self._audit_table.setRowCount(len(entries))
+                for i, e in enumerate(entries):
+                    self._audit_table.setItem(i, 0, QTableWidgetItem(e.get("ts", "")[:19]))
+                    self._audit_table.setItem(i, 1, QTableWidgetItem(e.get("role", e.get("event", ""))))
+                    self._audit_table.setItem(i, 2, QTableWidgetItem(e.get("model", "")[-30:]))
+                    self._audit_table.setItem(i, 3, QTableWidgetItem(e.get("conv", "")[:8]))
+                    self._audit_table.setItem(i, 4, QTableWidgetItem(e.get("content_preview", "")[:80]))
+            except Exception as exc:
+                pass
+
+        def export_csv():
+            from PySide6.QtWidgets import QFileDialog, QMessageBox
+            path, _ = QFileDialog.getSaveFileName(w, "Export Audit Log", "audit_log.csv", "CSV (*.csv)")
+            if path:
+                from backend.audit_log import AuditLog
+                log = AuditLog(Path.home() / ".nexus" / "audit.jsonl")
+                n = log.export_csv(Path(path))
+                QMessageBox.information(w, "Exported", f"Wrote {n} rows to {path}")
+
+        btn_refresh.clicked.connect(refresh_audit)
+        btn_export.clicked.connect(export_csv)
+        refresh_audit()
+        self.tabs.addTab(w, "Audit Log")
+
+    def _setup_embeddings_tab(self):
+        w = QWidget()
+        lyt = QVBoxLayout(w)
+        lyt.setSpacing(12)
+
+        info = QLabel(
+            "Local embedding model used for document search (RAG). "
+            "Sentence-transformers is recommended for best quality."
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet("color:#a1a1aa;font-size:12px;")
+        lyt.addWidget(info)
+
+        from PySide6.QtWidgets import QGroupBox, QComboBox
+        grp = QGroupBox("Embedding Model")
+        grp_lyt = QVBoxLayout(grp)
+
+        model_row = QHBoxLayout()
+        model_row.addWidget(QLabel("Model:"))
+        self._embed_combo = QComboBox()
+        self._embed_combo.addItems([
+            "all-MiniLM-L6-v2 (recommended, ~80MB)",
+            "all-mpnet-base-v2 (higher quality, ~420MB)",
+            "paraphrase-MiniLM-L3-v2 (fastest, ~60MB)",
+            "TF-IDF (no download, keyword-only fallback)",
+        ])
+        saved = self._sm.get("embedding_model", "all-MiniLM-L6-v2")
+        for i in range(self._embed_combo.count()):
+            if saved in self._embed_combo.itemText(i):
+                self._embed_combo.setCurrentIndex(i)
+                break
+        model_row.addWidget(self._embed_combo, 1)
+        grp_lyt.addLayout(model_row)
+
+        self._embed_status = QLabel("")
+        self._embed_status.setStyleSheet("color:#a1a1aa;font-size:12px;")
+        grp_lyt.addWidget(self._embed_status)
+
+        btn_row = QHBoxLayout()
+        btn_install = QPushButton("Install / Verify")
+        btn_save_embed = QPushButton("Save")
+        btn_row.addWidget(btn_install)
+        btn_row.addWidget(btn_save_embed)
+        btn_row.addStretch()
+        grp_lyt.addLayout(btn_row)
+        lyt.addWidget(grp)
+        lyt.addStretch()
+
+        def install_model():
+            model_str = self._embed_combo.currentText()
+            model_id = model_str.split(" ")[0]
+            self._embed_status.setText(f"Installing {model_id}…")
+            import threading
+            def _do():
+                try:
+                    from sentence_transformers import SentenceTransformer
+                    SentenceTransformer(model_id)
+                    self._embed_status.setText(f"✓ {model_id} ready")
+                except ImportError:
+                    self._embed_status.setText("sentence-transformers not installed — run: pip install sentence-transformers")
+                except Exception as e:
+                    self._embed_status.setText(f"Error: {e}")
+            threading.Thread(target=_do, daemon=True).start()
+
+        def save_embed():
+            model_str = self._embed_combo.currentText()
+            model_id = model_str.split(" ")[0]
+            self._sm.set("embedding_model", model_id)
+            self._embed_status.setText("Saved. Restart to apply.")
+
+        btn_install.clicked.connect(install_model)
+        btn_save_embed.clicked.connect(save_embed)
+        self.tabs.addTab(w, "Embeddings")
 
     def _on_export_vault(self):
         from PySide6.QtWidgets import QFileDialog, QMessageBox

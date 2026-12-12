@@ -48,11 +48,21 @@ from backend.habit_tracker import HabitTracker
 from backend.tts_engine import TTSEngine
 from ui.compare_window import CompareWindow
 from ui.codegen_panel import CodeGenPanel
+from ui.canvas_panel import CanvasPanel
 from backend.scheduler import TaskScheduler
 from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSION
 from ui.batch_panel import BatchPanel
 from ui.scheduler_panel import SchedulerPanel
 from ui.finetune_panel import FinetunePanel
+from ui.model_marketplace import ModelMarketplace
+from ui.branch_visualizer import BranchVisualizer
+from ui.agent_panel import AgentPanel
+from backend.code_sandbox import run_code, format_result
+from backend.function_registry import FunctionRegistry
+from backend.team_config import TeamConfigManager
+from backend.active_window import ActiveWindowWatcher
+from backend.audit_log import AuditLog
+from backend.computer_use import ComputerUseRunner, ComputerUseWorker
 
 
 class MainWindow(QMainWindow):
@@ -74,12 +84,25 @@ class MainWindow(QMainWindow):
         self._compare_window = None
         self._sidebar_mode = False
         self._normal_geometry = None
+        self._web_ui_running = False
+        self._active_window_watcher = None
+        self._function_registry = FunctionRegistry(
+            Path.home() / ".nexus" / "custom_tools.json"
+        )
+        self._team_config = TeamConfigManager(
+            settings_manager,
+            vault_path=Path.home() / ".nexus" / "vault",
+        )
+        self._audit_log = AuditLog(Path.home() / ".nexus" / "audit.jsonl")
+        self._computer_use_worker = None
 
         self.setWindowTitle("Nexus")
         self.setMinimumSize(1050, 700)
         self.setAcceptDrops(True)
         self._apply_theme()
         self._build_menu()
+        self._agent_runner = AgentRunner(self._mm, self._sm)
+        self._auto_mgr = AutomationManager()
         self._setup_ui()
         self._setup_shortcuts()
         self._load_all_conversations()
@@ -112,6 +135,18 @@ class MainWindow(QMainWindow):
 
         # Phase 3 — Memory + Sync
         self._memory_vault = MemoryVault()
+        # Encrypt memories at rest with an OS-keychain key (zero-friction).
+        # Only auto-enable when a real keychain exists — a key file beside the
+        # data would give no disk-theft protection, so we leave plaintext then.
+        try:
+            if self._memory_vault.is_encrypted:
+                self._memory_vault.auto_unlock()
+            elif self._sm.get("memory.keychain_encryption", True):
+                from backend import secure_key
+                if secure_key.is_keychain_available():
+                    self._memory_vault.use_os_keychain()
+        except Exception:
+            pass
         self._memory_extractor = MemoryExtractor()
         self._conv_index = ConversationIndex()
         self._sync_manager = SyncManager(self._sm, self)
@@ -151,10 +186,6 @@ class MainWindow(QMainWindow):
         self._doc_indexer = DocumentIndexer(_store_dir)
         self._rag_engine = RAGEngine(self._doc_indexer)
         self.chat.set_rag_engine(self._rag_engine)
-
-        # Phase 5 — Agent + Automation
-        self._agent_runner = AgentRunner(self._mm, self._sm)
-        self._auto_mgr = AutomationManager()
 
         # Phase 6 — Habit tracker + TTS
         self._habit_tracker = HabitTracker()
@@ -281,6 +312,7 @@ class MainWindow(QMainWindow):
         self._add_action(tools_menu, "Sync Settings…", "", self._open_sync_tab)
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Compare Models…", "Ctrl+Shift+C", self._open_compare)
+        self._add_action(tools_menu, "Canvas…", "Ctrl+Shift+V", self._toggle_canvas)
         self._sidebar_mode_action = QAction("Sidebar Mode", self)
         self._sidebar_mode_action.setCheckable(True)
         self._sidebar_mode_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
@@ -292,6 +324,20 @@ class MainWindow(QMainWindow):
         self._add_action(tools_menu, "Fine-tune Model (LoRA)…", "Ctrl+Shift+L", self._open_finetune_tab)
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Self-Dev Code Generator…", "Ctrl+Shift+G", self._open_codegen_panel)
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "Model Marketplace…", "Ctrl+Shift+W", self._open_marketplace)
+        self._add_action(tools_menu, "Branch Tree…", "Ctrl+Shift+B", self._open_branch_tree)
+        self._add_action(tools_menu, "Team Config…", "", self._open_team_config)
+        self._web_ui_action = QAction("Local Web UI", self)
+        self._web_ui_action.setCheckable(True)
+        self._web_ui_action.triggered.connect(self._toggle_web_ui)
+        tools_menu.addAction(self._web_ui_action)
+        self._active_window_action = QAction("Active Window Context", self)
+        self._active_window_action.setCheckable(True)
+        self._active_window_action.triggered.connect(self._toggle_active_window)
+        tools_menu.addAction(self._active_window_action)
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "Computer Use…", "Ctrl+Shift+U", self._open_computer_use)
 
     def _add_action(self, menu, text, shortcut, handler):
         a = QAction(text, self)
@@ -328,6 +374,23 @@ class MainWindow(QMainWindow):
         self._codegen_panel = CodeGenPanel(self._mm)
         self._codegen_panel.setVisible(False)
         layout.addWidget(self._codegen_panel)
+
+        # Canvas panel (hidden by default; shown when artifact is ready)
+        self._canvas_panel = CanvasPanel()
+        self._canvas_panel.setVisible(False)
+        self._canvas_panel.closed.connect(lambda: self._canvas_panel.setVisible(False))
+        layout.addWidget(self._canvas_panel)
+
+        # Model marketplace panel (hidden by default)
+        self._marketplace_panel = ModelMarketplace()
+        self._marketplace_panel.setVisible(False)
+        self._marketplace_panel.download_started.connect(self._on_marketplace_download)
+        layout.addWidget(self._marketplace_panel)
+
+        # Agent panel (hidden by default)
+        self._agent_panel_widget = AgentPanel(self._agent_runner, self._auto_mgr)
+        self._agent_panel_widget.setVisible(False)
+        layout.addWidget(self._agent_panel_widget)
 
         # Status bar
         self.status = QStatusBar()
@@ -389,6 +452,7 @@ class MainWindow(QMainWindow):
         self.chat.generation_state_changed.connect(
             lambda g: self._tray.set_generating(g) if hasattr(self, '_tray') else None)
         self.chat.tps_updated.connect(self._on_tps_updated)
+        self.chat.artifact_ready.connect(self._on_artifact_ready)
         self._last_tps = 0.0
         self._sync_picker_models()
 
@@ -1003,6 +1067,7 @@ class MainWindow(QMainWindow):
         self._update_downloader = UpdateDownloader(
             self._update_info.download_url,
             self._update_info.exe_size,
+            getattr(self._update_info, "expected_sha", ""),
         )
         self._update_downloader.progress.connect(self._on_update_progress)
         self._update_downloader.finished.connect(self._on_update_downloaded)
@@ -1359,6 +1424,213 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Import Complete", msg)
         except Exception as exc:
             QMessageBox.warning(self, "Import Failed", str(exc))
+
+    def _on_artifact_ready(self, artifact_type: str, content: str):
+        """Auto-open canvas panel when the model outputs an artifact block."""
+        self._canvas_panel.load_artifact(artifact_type, content)
+        self._canvas_panel.setVisible(True)
+
+    def _toggle_canvas(self):
+        self._canvas_panel.setVisible(not self._canvas_panel.isVisible())
+
+    # ── New feature handlers ──────────────────────────────────────────────────
+
+    def _open_marketplace(self):
+        self._marketplace_panel.setVisible(not self._marketplace_panel.isVisible())
+
+    def _on_marketplace_download(self, repo: str, name: str):
+        from ui.download_dialog import DownloadDialog
+        dlg = DownloadDialog(repo, self._sm, parent=self)
+        dlg.exec()
+
+    def _open_branch_tree(self):
+        from ui.branch_visualizer import BranchVisualizer
+        from backend.branch_tree import build_tree
+        conv = self._cm.get_current_conversation() if hasattr(self._cm, 'get_current_conversation') else None
+        if conv is None:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(self, "Branch Tree", "No active conversation.")
+            return
+        root = build_tree(conv)
+        dlg = BranchVisualizer(root, parent=self)
+        dlg.switch_requested.connect(lambda bid: self._cm.switch_branch(bid) if hasattr(self._cm, 'switch_branch') else None)
+        dlg.setWindowTitle("Branch Tree")
+        dlg.resize(600, 400)
+        dlg.show()
+
+    def _open_team_config(self):
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFileDialog
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Team Config")
+        dlg.setMinimumWidth(380)
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel("Export or import a team configuration bundle (.nexus_bundle)."))
+        btns = QHBoxLayout()
+        exp_btn = QPushButton("Export Bundle…")
+        imp_btn = QPushButton("Import Bundle…")
+        btns.addWidget(exp_btn)
+        btns.addWidget(imp_btn)
+        layout.addLayout(btns)
+
+        def do_export():
+            path, _ = QFileDialog.getSaveFileName(dlg, "Export Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            if path:
+                result = self._team_config.export_bundle(Path(path))
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.information(dlg, "Exported", f"Bundle saved.\nModels: {result['model_configs']}\nVault entries: {result['vault_entries']}")
+
+        def do_import():
+            path, _ = QFileDialog.getOpenFileName(dlg, "Import Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            if path:
+                result = self._team_config.import_bundle(Path(path))
+                from PySide6.QtWidgets import QMessageBox
+                if "error" in result:
+                    QMessageBox.warning(dlg, "Import Error", result["error"])
+                else:
+                    QMessageBox.information(dlg, "Imported", f"Settings applied: {result.get('settings_applied', 0)}\nVault entries: {result.get('vault_entries_imported', 0)}")
+
+        exp_btn.clicked.connect(do_export)
+        imp_btn.clicked.connect(do_import)
+        dlg.exec()
+
+    def _toggle_web_ui(self, checked: bool):
+        if checked and not self._web_ui_running:
+            # Imported lazily: web_ui_server pulls in fastapi/uvicorn, which the
+            # app should not require just to construct the main window.
+            from backend.web_ui_server import run_in_thread as run_web_ui, init as web_ui_init
+            port = self._sm.get("web_ui_port", 7891)
+            lan = self._sm.get("web_ui.lan_enabled", False)
+            host = "0.0.0.0" if lan else "127.0.0.1"
+            token = self._sm.get("api_server.api_key", "")
+            web_ui_init(self._mm, self._sm)
+            run_web_ui(host=host, port=port)
+            self._web_ui_running = True
+            from PySide6.QtWidgets import QMessageBox
+            if lan:
+                ip = self._lan_ip()
+                QMessageBox.information(
+                    self, "Local Web UI (LAN)",
+                    f"Web UI running on your network at:\n\nhttp://{ip}:{port}\n\n"
+                    f"On another device, enter this access token when prompted:\n{token}\n\n"
+                    "Only devices with this token can connect. To expose it over the "
+                    "internet, use a private VPN like Tailscale — never port-forward.")
+            else:
+                QMessageBox.information(
+                    self, "Local Web UI",
+                    f"Web UI running at http://localhost:{port} (this machine only).\n\n"
+                    "Enable LAN access in Settings to use it from your phone or tablet. "
+                    f"Access token:\n{token}")
+        elif not checked:
+            self._web_ui_running = False
+            # uvicorn daemon thread stops when app exits; can't stop mid-run without server ref
+
+    def _lan_ip(self) -> str:
+        import socket
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            return "localhost"
+
+    def _toggle_active_window(self, checked: bool):
+        if checked:
+            if self._active_window_watcher is None:
+                self._active_window_watcher = ActiveWindowWatcher(
+                    interval=2.0,
+                    on_change=self._on_active_window_changed,
+                )
+            self._active_window_watcher.start()
+        else:
+            if self._active_window_watcher:
+                self._active_window_watcher.stop()
+
+    def _on_active_window_changed(self, ctx):
+        fragment = ctx.to_prompt_fragment()
+        if fragment:
+            self._sm.set("_active_window_context", fragment)
+
+    def _open_computer_use(self):
+        from PySide6.QtWidgets import (
+            QDialog, QVBoxLayout, QHBoxLayout, QLabel,
+            QPlainTextEdit, QPushButton, QListWidget, QListWidgetItem,
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Computer Use")
+        dlg.setMinimumSize(520, 400)
+        layout = QVBoxLayout(dlg)
+
+        layout.addWidget(QLabel("Task for the AI to perform on your computer:"))
+        task_edit = QPlainTextEdit()
+        task_edit.setPlaceholderText('e.g. "Open Notepad and type Hello"')
+        task_edit.setMaximumHeight(80)
+        layout.addWidget(task_edit)
+
+        note = QLabel("⚠ The AI will control your mouse and keyboard. Watch carefully.")
+        note.setStyleSheet("color:#f59e0b;font-size:12px;")
+        layout.addWidget(note)
+
+        step_list = QListWidget()
+        layout.addWidget(step_list)
+
+        btn_row = QHBoxLayout()
+        run_btn = QPushButton("Run")
+        stop_btn = QPushButton("Stop")
+        stop_btn.setEnabled(False)
+        btn_row.addWidget(run_btn)
+        btn_row.addWidget(stop_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        def on_step(d: dict):
+            item = QListWidgetItem(f"Step {d['step']}: {d['action']} {d['args']}")
+            if not d['success']:
+                item.setForeground(__import__('PySide6.QtGui', fromlist=['QColor']).QColor("#ef4444"))
+            step_list.addItem(item)
+            step_list.scrollToBottom()
+
+        def on_finished(completed: bool, msg: str):
+            run_btn.setEnabled(True)
+            stop_btn.setEnabled(False)
+            step_list.addItem("✓ Done" if completed else "— Stopped")
+
+        def start():
+            task = task_edit.toPlainText().strip()
+            if not task:
+                return
+            runner = ComputerUseRunner(self._mm, self._sm)
+            self._computer_use_worker = ComputerUseWorker(runner, task)
+            self._computer_use_worker.step_done.connect(on_step)
+            self._computer_use_worker.finished.connect(on_finished)
+            run_btn.setEnabled(False)
+            stop_btn.setEnabled(True)
+            step_list.clear()
+            self._computer_use_worker.start()
+
+        def stop():
+            if self._computer_use_worker:
+                self._computer_use_worker.stop()
+
+        run_btn.clicked.connect(start)
+        stop_btn.clicked.connect(stop)
+        dlg.exec()
+
+    def log_interaction(self, conv_id: str, branch_id: str, role: str,
+                        content: str, model_name: str = "",
+                        prompt_tokens: int = 0, completion_tokens: int = 0):
+        """Call this after each send/receive to write to the audit log."""
+        if self._sm.get("audit_log_enabled", True):
+            self._audit_log.log_message(
+                conversation_id=conv_id,
+                branch_id=branch_id,
+                role=role,
+                content=content,
+                model_name=model_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
 
     def closeEvent(self, event):
         if self._sm.get("minimize_to_tray", True):
