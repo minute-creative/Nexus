@@ -55,10 +55,11 @@ class QuickBar(QFrame):
 
         # Input row
         input_row = QHBoxLayout()
-        self._search_icon = QLabel("🔍")
-        self._search_icon.setFixedWidth(24)
+        self._search_icon = QLabel(">")
+        self._search_icon.setProperty("class", "muted")
+        self._search_icon.setFixedWidth(18)
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Ask Nexus anything…")
+        self._input.setPlaceholderText("Ask Nexus anything...")
         self._input.setObjectName("quickbar_input")
         input_row.addWidget(self._search_icon)
         input_row.addWidget(self._input)
@@ -89,7 +90,7 @@ class QuickBar(QFrame):
 
     def _setup_style(self):
         self._container.setProperty("class", "overlay-panel")
-        self._context_lbl.setProperty("class", "muted")
+        self._context_label.setProperty("class", "muted")
         self._input.setAccessibleName("Quick assistant prompt")
         self._list.setAccessibleName("Quick action commands")
 
