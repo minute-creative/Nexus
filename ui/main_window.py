@@ -1131,6 +1131,8 @@ class MainWindow(QMainWindow):
             api_server.run_in_thread(port)
         else:
             api_server.stop_server()
+        if hasattr(self, "chat"):
+            self.chat.update_privacy_chip(enabled, port)
 
     def _confirm_mcp_command(self, command: str) -> bool:
         """Ask user to approve a stdio MCP command on first use."""

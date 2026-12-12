@@ -121,6 +121,10 @@ class BrowserWindow(QWidget):
         self.tabs.addTab(agent, "Web Assistant")
 
     def _navigate(self):
+        from backend.compliance import is_enabled
+        if is_enabled(self._sm):
+            self.page_text.setPlainText("Disabled by Compliance mode: outbound web reader is turned off.")
+            return
         if self._nav_worker and self._nav_worker.isRunning():
             return
         url = self.url_input.text().strip()
@@ -137,6 +141,10 @@ class BrowserWindow(QWidget):
         self._nav_worker.start()
 
     def _snapshot(self):
+        from backend.compliance import is_enabled
+        if is_enabled(self._sm):
+            self.page_text.setPlainText("Disabled by Compliance mode: outbound web reader is turned off.")
+            return
         if not self._browser.is_running():
             self.page_text.setPlainText("Open a website URL above first.")
             return
@@ -164,6 +172,10 @@ class BrowserWindow(QWidget):
             self.snapshot_to_chat.emit(self._last_snapshot)
 
     def _run_agent(self):
+        from backend.compliance import is_enabled
+        if is_enabled(self._sm):
+            self.agent_log.append("Disabled by Compliance mode: external web assistant is turned off.")
+            return
         goal = self.goal_input.toPlainText().strip()
         if not goal:
             return

@@ -1016,6 +1016,19 @@ class ChatWidget(QWidget):
 
         tbl.addStretch()
 
+        self._privacy_chip = QLabel("Local only")
+        self._privacy_chip.setAccessibleName("Privacy status indicator")
+        tbl.addWidget(self._privacy_chip)
+        api_on = bool(
+            self._sm.get("api_server.enabled", False)
+            if isinstance(self._sm.get("api_server.enabled", False), bool)
+            else False
+        )
+        api_port = self._sm.get("api_server.port", 1234)
+        if not isinstance(api_port, int) or isinstance(api_port, bool):
+            api_port = 1234
+        self.update_privacy_chip(api_on, api_port)
+
         self.ctx_label = QLabel("0%")
         self.ctx_label.setProperty("class", "muted")
         self.ctx_label.setToolTip("Memory usage of active conversation window")
@@ -1371,6 +1384,18 @@ class ChatWidget(QWidget):
         self._scroll_anim.setStartValue(sb.value())
         self._scroll_anim.setEndValue(target)
         self._scroll_anim.start()
+
+    def update_privacy_chip(self, api_on: bool, api_port: int = 1234):
+        if api_on:
+            self._privacy_chip.setText(f"Local | API :{api_port}")
+            self._privacy_chip.setProperty("class", "status-warn")
+            self._privacy_chip.setToolTip(f"Local inference with local API server active on port {api_port}")
+        else:
+            self._privacy_chip.setText("Local only")
+            self._privacy_chip.setProperty("class", "status-ok")
+            self._privacy_chip.setToolTip("100% local — API server is off")
+        self._privacy_chip.style().unpolish(self._privacy_chip)
+        self._privacy_chip.style().polish(self._privacy_chip)
 
     def _update_title(self, title: str):
         self.title_label.setText(title)

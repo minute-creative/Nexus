@@ -22,6 +22,10 @@ class SyncManager(QObject):
         self._timer.timeout.connect(self._do_sync)
 
     def enable(self, remote_url: str):
+        from backend.compliance import is_enabled
+        if is_enabled(self._sm):
+            self.status_changed.emit("disabled (Compliance mode)")
+            return
         self._sync = GitSync()
         self._sync.init_repo(remote_url)
         interval = self._sm.get("sync.interval_ms", self.DEFAULT_INTERVAL_MS)
@@ -41,6 +45,10 @@ class SyncManager(QObject):
         return self._sync is not None
 
     def _do_sync(self):
+        from backend.compliance import is_enabled
+        if is_enabled(self._sm):
+            self.status_changed.emit("disabled (Compliance mode)")
+            return
         if not self._sync:
             return
         self.status_changed.emit(SyncStatus.SYNCING.value)

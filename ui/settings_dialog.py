@@ -72,6 +72,25 @@ class _AutoTuneWorker(QThread):
             self.error.emit(str(e))
 
 
+class _ModelHashWorker(QThread):
+    done = Signal(str, str)  # path, short_sha256
+
+    def __init__(self, path: str, parent=None):
+        super().__init__(parent)
+        self._path = path
+
+    def run(self):
+        import hashlib
+        try:
+            h = hashlib.sha256()
+            with open(self._path, "rb") as f:
+                while chunk := f.read(1024 * 1024):
+                    h.update(chunk)
+            self.done.emit(self._path, h.hexdigest()[:12])
+        except Exception:
+            self.done.emit(self._path, "unavailable")
+
+
 class _EmbedInstallWorker(QThread):
     done = Signal(str, bool)
 
@@ -255,6 +274,8 @@ class SettingsDialog(QDialog):
         self._hw_worker = None
         self._tune_worker = None
         self._embed_worker = None
+        self._hash_worker = None
+        self._pinned_hashes: dict[str, str] = {}
         self._adv_tabs = {"API Server", "Sync", "Audit Log", "Embeddings", "Agent", "License"}
         self._setup_ui()
 
@@ -383,6 +404,13 @@ class SettingsDialog(QDialog):
         self.model_status = QLabel("Status: " + ("Ready" if loaded else "No model loaded"))
         self.model_status.setProperty("class", "status-ok" if loaded else "muted")
         fl.addWidget(self.model_status)
+
+        self.model_pin_lbl = QLabel("Pinned identity: none selected")
+        self.model_pin_lbl.setProperty("class", "mono")
+        self.model_pin_lbl.setWordWrap(True)
+        fl.addWidget(self.model_pin_lbl)
+        self._refresh_model_hash()
+        self.model_path_edit.textChanged.connect(lambda _t: self._refresh_model_hash())
         layout.addWidget(file_grp)
 
         mem_grp = QGroupBox("Speed & Memory Balance")
@@ -1174,10 +1202,45 @@ class SettingsDialog(QDialog):
         self._setup_embeddings_tab()
 
     def _setup_audit_tab(self):
+        from backend.compliance import (
+            OUTBOUND_FEATURES,
+            OUTBOUND_REASONS,
+            disable as disable_compliance,
+            enable as enable_compliance,
+            generate_report,
+            is_enabled as compliance_is_enabled,
+        )
+
         w = QWidget()
         lyt = QVBoxLayout(w)
         lyt.setContentsMargins(16, 16, 16, 16)
-        lyt.setSpacing(8)
+        lyt.setSpacing(10)
+
+        comp_grp = QGroupBox("Compliance Mode")
+        cl = QVBoxLayout(comp_grp)
+        self._comp_check = QCheckBox("Enable Compliance Mode (lock down outbound features)")
+        self._comp_check.setAccessibleName("Enable compliance lockdown mode")
+        self._comp_check.setChecked(compliance_is_enabled(self._sm))
+        cl.addWidget(self._comp_check)
+
+        self._comp_features_lbl = QLabel(
+            "Disabled under Compliance Mode:\n"
+            + "\n".join(f"- {f}: {OUTBOUND_REASONS.get(f, '')}" for f in OUTBOUND_FEATURES)
+        )
+        self._comp_features_lbl.setWordWrap(True)
+        self._comp_features_lbl.setProperty("class", "muted")
+        self._comp_features_lbl.setVisible(self._comp_check.isChecked())
+        cl.addWidget(self._comp_features_lbl)
+
+        def _on_comp_toggled(checked: bool):
+            if checked:
+                enable_compliance(self._sm)
+            else:
+                disable_compliance(self._sm)
+            self._comp_features_lbl.setVisible(checked)
+
+        self._comp_check.toggled.connect(_on_comp_toggled)
+        lyt.addWidget(comp_grp)
 
         info = QLabel(
             "Append-only log of every interaction. "
@@ -1190,8 +1253,11 @@ class SettingsDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_refresh = QPushButton("Refresh")
         btn_export = QPushButton("Export CSV...")
+        btn_report = QPushButton("Generate Compliance Report...")
+        btn_report.setProperty("class", "primary")
         btn_row.addWidget(btn_refresh)
         btn_row.addWidget(btn_export)
+        btn_row.addWidget(btn_report)
         btn_row.addStretch()
         lyt.addLayout(btn_row)
 
@@ -1223,10 +1289,45 @@ class SettingsDialog(QDialog):
                 n = log.export_csv(Path(path))
                 QMessageBox.information(w, "Exported", f"Wrote {n} rows to {path}")
 
+        def export_report():
+            path, _ = QFileDialog.getSaveFileName(
+                w, "Save Compliance Report", "compliance_report.md", "Markdown (*.md)"
+            )
+            if path:
+                from backend.audit_log import AuditLog
+                log = AuditLog(Path.home() / ".nexus" / "audit.jsonl")
+                md = generate_report(self._sm, log)
+                Path(path).write_text(md, encoding="utf-8")
+                QMessageBox.information(w, "Saved", f"Compliance report written to {path}")
+
         btn_refresh.clicked.connect(refresh_audit)
         btn_export.clicked.connect(export_csv)
+        btn_report.clicked.connect(export_report)
         refresh_audit()
         self.tabs.addTab(w, "Audit Log")
+
+    def _refresh_model_hash(self):
+        path = self.model_path_edit.text().strip()
+        if not path or not Path(path).is_file():
+            self.model_pin_lbl.setText("Pinned identity: no local model file selected")
+            return
+        name = Path(path).name
+        if path in self._pinned_hashes:
+            self.model_pin_lbl.setText(
+                f"{name} ({self._pinned_hashes[path]}) — pinned — updates only when you choose."
+            )
+            return
+        self.model_pin_lbl.setText(f"{name} (computing SHA-256...)")
+        self._hash_worker = _ModelHashWorker(path, self)
+        self._hash_worker.done.connect(self._on_model_hash_done)
+        self._hash_worker.start()
+
+    def _on_model_hash_done(self, path: str, sha: str):
+        self._pinned_hashes[path] = sha
+        if self.model_path_edit.text().strip() == path:
+            self.model_pin_lbl.setText(
+                f"{Path(path).name} ({sha}) — pinned — updates only when you choose."
+            )
 
     def _setup_embeddings_tab(self):
         w = QWidget()
