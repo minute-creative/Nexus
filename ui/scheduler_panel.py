@@ -99,10 +99,7 @@ class SchedulerPanel(QWidget):
 
         btn_row = QHBoxLayout()
         btn_new = QPushButton("+ New Task")
-        btn_new.setStyleSheet(
-            "background:#2563eb;color:#fff;border:none;border-radius:6px;"
-            "font-weight:600;padding:0 14px;height:32px"
-        )
+        btn_new.setProperty("class", "primary")
         btn_new.setFixedHeight(32)
         btn_new.clicked.connect(self._new_task)
         btn_row.addWidget(btn_new)
@@ -110,11 +107,7 @@ class SchedulerPanel(QWidget):
         layout.addLayout(btn_row)
 
         self._list = QListWidget()
-        self._list.setStyleSheet(
-            "QListWidget{background:#0d0d0f;border:1px solid #27272a;border-radius:6px}"
-            "QListWidget::item{padding:10px 12px;border-bottom:1px solid #18181b}"
-            "QListWidget::item:selected{background:#1e40af}"
-        )
+        self._list.setAccessibleName("Scheduled tasks list")
         layout.addWidget(self._list, 1)
 
         item_btns = QHBoxLayout()

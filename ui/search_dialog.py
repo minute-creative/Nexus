@@ -38,13 +38,7 @@ class SearchDialog(QDialog):
 
         frame = QFrame()
         frame.setObjectName("SearchFrame")
-        frame.setStyleSheet("""
-            QFrame#SearchFrame {
-                background: #111113;
-                border: 1px solid #3f3f46;
-                border-radius: 10px;
-            }
-        """)
+        frame.setProperty("class", "overlay-panel")
         fl = QVBoxLayout(frame)
         fl.setContentsMargins(0, 0, 0, 0)
         fl.setSpacing(0)
@@ -53,20 +47,13 @@ class SearchDialog(QDialog):
         input_row = QHBoxLayout()
         input_row.setContentsMargins(14, 10, 14, 10)
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Search conversations…")
-        self._input.setStyleSheet("""
-            QLineEdit {
-                background: transparent;
-                border: none;
-                font-size: 15px;
-                color: #f4f4f5;
-            }
-        """)
+        self._input.setPlaceholderText("Search conversations...")
+        self._input.setAccessibleName("Search all conversations")
         self._input.textChanged.connect(lambda _: self._debounce.start())
         self._input.returnPressed.connect(self._accept_top)
 
         hint = QLabel("Esc to close")
-        hint.setStyleSheet("color: #52525b; font-size: 11px;")
+        hint.setProperty("class", "muted")
 
         input_row.addWidget(self._input, 1)
         input_row.addWidget(hint)
@@ -75,36 +62,20 @@ class SearchDialog(QDialog):
         # Divider
         div = QFrame()
         div.setFrameShape(QFrame.HLine)
-        div.setStyleSheet("color: #27272a;")
         fl.addWidget(div)
 
         # Results
         self._results = QListWidget()
-        self._results.setStyleSheet("""
-            QListWidget {
-                background: transparent;
-                border: none;
-                outline: none;
-            }
-            QListWidget::item {
-                padding: 8px 14px;
-                border-bottom: 1px solid #1f1f23;
-            }
-            QListWidget::item:selected {
-                background: #1e1e28;
-            }
-            QListWidget::item:hover {
-                background: #1a1a1f;
-            }
-        """)
+        self._results.setAccessibleName("Search matches")
         self._results.setMaximumHeight(360)
         self._results.itemActivated.connect(self._on_item_activated)
         fl.addWidget(self._results)
 
         # Empty state
-        self._empty_label = QLabel("Start typing to search…")
+        self._empty_label = QLabel("Start typing to search...")
         self._empty_label.setAlignment(Qt.AlignCenter)
-        self._empty_label.setStyleSheet("color: #52525b; padding: 20px;")
+        self._empty_label.setProperty("class", "muted")
+        self._empty_label.setContentsMargins(12, 20, 12, 20)
         fl.addWidget(self._empty_label)
 
         layout.addWidget(frame)
@@ -160,9 +131,9 @@ class SearchDialog(QDialog):
             wl.setSpacing(2)
 
             title_lbl = QLabel(m["title"])
-            title_lbl.setStyleSheet("font-weight: bold; font-size: 13px; color: #f4f4f5;")
+            title_lbl.setProperty("class", "subheading")
             snippet_lbl = QLabel(m["snippet"])
-            snippet_lbl.setStyleSheet("font-size: 11px; color: #a1a1aa;")
+            snippet_lbl.setProperty("class", "muted")
             snippet_lbl.setWordWrap(True)
             wl.addWidget(title_lbl)
             wl.addWidget(snippet_lbl)

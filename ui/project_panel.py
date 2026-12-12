@@ -19,7 +19,7 @@ class ProjectPanel(QWidget):
         self._pm = project_manager
         self._project: Project | None = None
         self.setFixedWidth(340)
-        self.setStyleSheet("background: #0d0d0f; border-left: 1px solid #1f1f23;")
+        self.setProperty("class", "side-dock")
         self._setup_ui()
 
     def _setup_ui(self):
@@ -30,12 +30,12 @@ class ProjectPanel(QWidget):
         # Header
         hdr = QHBoxLayout()
         self._title = QLabel("Project")
-        self._title.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self._title.setProperty("class", "subheading")
         hdr.addWidget(self._title)
         hdr.addStretch()
-        btn_close = QPushButton("✕")
-        btn_close.setFixedSize(28, 28)
-        btn_close.setStyleSheet("border:none;background:transparent;color:#71717a;font-size:16px")
+        btn_close = QPushButton("Close")
+        btn_close.setProperty("class", "ghost")
+        btn_close.setAccessibleName("Close project panel")
         btn_close.setCursor(Qt.PointingHandCursor)
         btn_close.clicked.connect(self.closed.emit)
         hdr.addWidget(btn_close)
@@ -44,7 +44,6 @@ class ProjectPanel(QWidget):
         # Scroll area
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("border:none")
         inner = QWidget()
         self._inner = QVBoxLayout(inner)
         self._inner.setContentsMargins(0, 0, 0, 0)
@@ -53,13 +52,13 @@ class ProjectPanel(QWidget):
         # Name
         self._name_edit = QLineEdit()
         self._name_edit.setPlaceholderText("Project name")
-        self._name_edit.setStyleSheet("font-size:14px;font-weight:600")
+        self._name_edit.setAccessibleName("Project name")
         self._name_edit.textChanged.connect(self._save)
         self._inner.addWidget(self._name_edit)
 
         # Instructions
         lbl_inst = QLabel("PROJECT INSTRUCTIONS")
-        lbl_inst.setStyleSheet("font-size:10px;color:#52525b;font-weight:600")
+        lbl_inst.setProperty("class", "section-title")
         self._inner.addWidget(lbl_inst)
         self._instructions = QTextEdit()
         self._instructions.setPlaceholderText(
@@ -102,16 +101,15 @@ class ProjectPanel(QWidget):
     def _add_section(self, title: str, desc: str, list_attr: str, btn_attr: str, add_fn):
         sep = QFrame()
         sep.setFrameShape(QFrame.HLine)
-        sep.setStyleSheet("color:#1f1f23")
         self._inner.addWidget(sep)
 
         lbl = QLabel(title)
-        lbl.setStyleSheet("font-size:10px;color:#52525b;font-weight:600")
+        lbl.setProperty("class", "section-title")
         self._inner.addWidget(lbl)
 
         d = QLabel(desc)
         d.setWordWrap(True)
-        d.setStyleSheet("font-size:11px;color:#71717a")
+        d.setProperty("class", "muted")
         self._inner.addWidget(d)
 
         lst = QListWidget()

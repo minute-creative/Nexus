@@ -56,20 +56,18 @@ class _ModelCard(QFrame):
         super().__init__(parent)
         self._model = model
         self.setFrameShape(QFrame.StyledPanel)
-        self.setStyleSheet(
-            "QFrame { background: #18181b; border: 1px solid #3f3f46; border-radius: 8px; }"
-        )
+        self.setProperty("class", "card")
 
         layout = QVBoxLayout(self)
         layout.setSpacing(4)
 
         name_lbl = QLabel(model["name"])
-        name_lbl.setStyleSheet("font-weight: bold; color: #f4f4f5; font-size: 13px;")
+        name_lbl.setProperty("class", "subheading")
         name_lbl.setWordWrap(True)
         layout.addWidget(name_lbl)
 
         desc_lbl = QLabel(model.get("desc", ""))
-        desc_lbl.setStyleSheet("color: #a1a1aa; font-size: 12px;")
+        desc_lbl.setProperty("class", "muted")
         desc_lbl.setWordWrap(True)
         layout.addWidget(desc_lbl)
 
@@ -77,22 +75,20 @@ class _ModelCard(QFrame):
         tags = model.get("tags", [])
         tag_str = "  ".join(f"#{t}" for t in tags)
         tag_lbl = QLabel(tag_str)
-        tag_lbl.setStyleSheet("color: #71717a; font-size: 11px;")
+        tag_lbl.setProperty("class", "muted")
         bottom.addWidget(tag_lbl)
 
         size_gb = model.get("size_gb", 0)
         if size_gb:
             size_lbl = QLabel(f"{size_gb:.1f} GB")
-            size_lbl.setStyleSheet("color: #52525b; font-size: 11px;")
+            size_lbl.setProperty("class", "muted")
             bottom.addWidget(size_lbl)
 
         bottom.addStretch()
         dl_btn = QPushButton("Download")
-        dl_btn.setFixedWidth(90)
-        dl_btn.setStyleSheet(
-            "QPushButton { background: #2563eb; color: white; border-radius: 5px; padding: 4px 8px; }"
-            "QPushButton:hover { background: #1d4ed8; }"
-        )
+        dl_btn.setProperty("class", "primary")
+        dl_btn.setFixedWidth(96)
+        dl_btn.setAccessibleName(f"Download {model['name']}")
         dl_btn.clicked.connect(
             lambda: self.download_requested.emit(model["repo"], model["name"])
         )
@@ -116,17 +112,18 @@ class ModelMarketplace(QWidget):
 
         # Header
         header = QLabel("Model Marketplace")
-        header.setStyleSheet("font-size: 16px; font-weight: bold; color: #f4f4f5;")
+        header.setProperty("class", "heading")
         layout.addWidget(header)
 
-        sub = QLabel("Browse and download GGUF models from HuggingFace")
-        sub.setStyleSheet("color: #71717a; font-size: 12px;")
+        sub = QLabel("Browse and download AI models from HuggingFace")
+        sub.setProperty("class", "muted")
         layout.addWidget(sub)
 
         # Search + filter row
         row = QHBoxLayout()
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Search models…")
+        self._search.setPlaceholderText("Search models...")
+        self._search.setAccessibleName("Search downloadable models")
         self._search.textChanged.connect(self._refresh)
         row.addWidget(self._search, 3)
 
@@ -141,7 +138,6 @@ class ModelMarketplace(QWidget):
         # Scroll area for cards
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea { border: none; }")
         self._cards_widget = QWidget()
         self._cards_layout = QVBoxLayout(self._cards_widget)
         self._cards_layout.setSpacing(8)

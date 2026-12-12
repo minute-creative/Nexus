@@ -46,7 +46,7 @@ class _ModelPane(QWidget):
         self._model_combo = QComboBox()
         self._model_combo.setMinimumWidth(180)
         self._status_label = QLabel("Ready")
-        self._status_label.setStyleSheet("color:#a1a1aa;font-size:11px")
+        self._status_label.setProperty("class", "muted")
         header.addWidget(QLabel("Model:"))
         header.addWidget(self._model_combo)
         header.addStretch()
@@ -56,10 +56,7 @@ class _ModelPane(QWidget):
         self._output = QTextEdit()
         self._output.setReadOnly(True)
         self._output.setFont(QFont("Consolas", 11))
-        self._output.setStyleSheet(
-            "background:#1a1a2e;color:#e2e8f0;border:1px solid #334155;"
-            "border-radius:6px;padding:8px"
-        )
+        self._output.setProperty("class", "mono")
         layout.addWidget(self._output)
 
     def populate_models(self, paths: list[str]):
@@ -114,8 +111,8 @@ class CompareWindow(QMainWindow):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        title = QLabel("<b>Model Comparison</b> — same prompt, two models side by side")
-        title.setStyleSheet("font-size:13px;color:#94a3b8")
+        title = QLabel("Model Comparison - same prompt, two models side by side")
+        title.setProperty("class", "subheading")
         root.addWidget(title)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
