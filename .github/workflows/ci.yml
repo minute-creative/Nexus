@@ -145,6 +145,13 @@ jobs:
       # jobs exist to build the artifact, not to re-run tests.
 
       - name: Build with PyInstaller
+        # llama_cpp submodules are listed explicitly as hidden-imports, and its
+        # binaries/data are collected with --collect-binaries/--collect-data
+        # instead of --collect-all. --collect-all runs submodule discovery, which
+        # imports llama_cpp; on the CUDA runner that import fails (no NVIDIA driver,
+        # so ggml-cuda.dll's nvcuda.dll dep is missing), silently dropping the
+        # Python submodules from the exe. --collect-binaries/-data resolve the
+        # package path via find_spec without importing it.
         run: |
           pyinstaller --onefile --windowed ^
             --name ${{ matrix.exe_name }} ^
@@ -168,12 +175,29 @@ jobs:
             --hidden-import sounddevice ^
             --hidden-import soundfile ^
             --hidden-import llama_cpp ^
+            --hidden-import llama_cpp._ctypes_extensions ^
+            --hidden-import llama_cpp._ggml ^
+            --hidden-import llama_cpp._internals ^
+            --hidden-import llama_cpp._logger ^
+            --hidden-import llama_cpp._utils ^
+            --hidden-import llama_cpp.llama ^
+            --hidden-import llama_cpp.llama_cache ^
+            --hidden-import llama_cpp.llama_chat_format ^
+            --hidden-import llama_cpp.llama_cpp ^
+            --hidden-import llama_cpp.llama_cpp_ext ^
+            --hidden-import llama_cpp.llama_grammar ^
+            --hidden-import llama_cpp.llama_speculative ^
+            --hidden-import llama_cpp.llama_tokenizer ^
+            --hidden-import llama_cpp.llama_types ^
+            --hidden-import llama_cpp.llava_cpp ^
+            --hidden-import llama_cpp.mtmd_cpp ^
             --collect-all PySide6 ^
             --collect-all faster_whisper ^
             --collect-all ctranslate2 ^
             --collect-all sounddevice ^
             --collect-all soundfile ^
-            --collect-all llama_cpp ^
+            --collect-binaries llama_cpp ^
+            --collect-data llama_cpp ^
             main.py
         shell: cmd
 
