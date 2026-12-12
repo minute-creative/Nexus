@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QStatusBar, QInputDialog, QMessageBox, QFileDialog,
     QMenu, QComboBox, QLabel,
 )
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QByteArray
 from PySide6.QtGui import QKeySequence, QAction, QShortcut
 
 from ui.sidebar import Sidebar
@@ -14,7 +14,7 @@ from ui.settings_dialog import SettingsDialog
 from ui.browser_window import BrowserWindow
 from ui.download_dialog import DownloadDialog
 from ui.project_panel import ProjectPanel
-from ui.theme import stylesheet
+from ui.theme import app_stylesheet, get_system_theme
 from backend.project_system import ProjectManager
 from backend.auto_updater import UpdateDownloader, apply_update
 from ui.first_run_wizard import FirstRunWizard
@@ -97,13 +97,14 @@ class MainWindow(QMainWindow):
         self._computer_use_worker = None
 
         self.setWindowTitle("Nexus")
-        self.setMinimumSize(1050, 700)
+        self.setMinimumSize(760, 560)
         self.setAcceptDrops(True)
         self._apply_theme()
         self._build_menu()
         self._agent_runner = AgentRunner(self._mm, self._sm)
         self._auto_mgr = AutomationManager()
         self._setup_ui()
+        self._restore_window_state()
         self._setup_shortcuts()
         self._load_all_conversations()
         self._refresh_projects()
@@ -112,7 +113,7 @@ class MainWindow(QMainWindow):
         self._tray = NexusTrayIcon(self)
         self._tray.show_requested.connect(self._show_from_tray)
         self._tray.quit_requested.connect(self._quit_app)
-        self._tray.new_chat_requested.connect(self._new_chat)
+        self._tray.new_chat_requested.connect(self._tray_new_chat)
         self._tray.toggle_theme_requested.connect(self._toggle_theme)
         self._tray.show()
 
@@ -160,6 +161,7 @@ class MainWindow(QMainWindow):
         self._style_learner = StyleLearner()
         # Add profile switcher to status bar now that manager is ready
         self._profile_switcher = ProfileSwitcher(self._profile_mgr, parent=self)
+        self._profile_switcher.profile_changed.connect(self._on_profile_changed)
         self.status.addPermanentWidget(self._profile_switcher)
 
         # Clipboard monitor (notification intelligence)
@@ -242,23 +244,69 @@ class MainWindow(QMainWindow):
 
     # ── Theme ─────────────────────────────────────────────────────────────────
 
-    def _apply_theme(self):
+    def _apply_theme(self, _val=None):
+        from PySide6.QtWidgets import QApplication
+
         accent = self._sm.get("appearance.accent", "#2563eb")
         theme = self._sm.get("appearance.theme", "dark")
+        font_size = self._sm.get("appearance.font_size", 14)
+        if not isinstance(font_size, int) or isinstance(font_size, bool):
+            font_size = 14
         if theme == "system":
-            from ui.theme import get_system_theme
             theme = get_system_theme()
-        if theme == "light":
-            from ui.theme import stylesheet_light
-            self.setStyleSheet(stylesheet_light(accent))
+        qss = app_stylesheet(theme, accent, font_size)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(qss)
         else:
-            self.setStyleSheet(stylesheet(accent))
+            self.setStyleSheet(qss)
 
     def _toggle_theme(self):
         current = self._sm.get("appearance.theme", "dark")
         new_theme = "light" if current == "dark" else "dark"
         self._sm.set("appearance.theme", new_theme)
         self._apply_theme()
+
+    def _apply_simple_mode(self, simple: bool):
+        if hasattr(self, "sidebar"):
+            self.sidebar.set_simple_mode(simple)
+        if hasattr(self, "chat"):
+            self.chat.set_simple_mode(simple)
+        if hasattr(self, "_sync_dot"):
+            self._sync_dot.setVisible(not simple)
+        if hasattr(self, "_simple_mode_action"):
+            self._simple_mode_action.setChecked(simple)
+
+    def _on_profile_changed(self, profile_id: str):
+        p = next((x for x in self._profile_mgr.all_profiles() if x.id == profile_id), None)
+        if p:
+            self._sm.set("persona.text", p.system_prompt)
+            self.status.showMessage(f"Profile: {p.display_name()}", 2500)
+
+    def _tray_new_chat(self):
+        self._show_from_tray()
+        self._new_chat()
+
+    def _restore_window_state(self):
+        geom = self._sm.get("window.geometry", "")
+        if isinstance(geom, str) and geom:
+            try:
+                self.restoreGeometry(QByteArray.fromBase64(geom.encode("ascii")))
+            except Exception:
+                pass
+        state = self._sm.get("window.state", "")
+        if isinstance(state, str) and state:
+            try:
+                self.restoreState(QByteArray.fromBase64(state.encode("ascii")))
+            except Exception:
+                pass
+
+    def _save_window_state(self):
+        try:
+            self._sm.set("window.geometry", bytes(self.saveGeometry().toBase64()).decode("ascii"))
+            self._sm.set("window.state", bytes(self.saveState().toBase64()).decode("ascii"))
+        except Exception:
+            pass
 
     # ── Search ────────────────────────────────────────────────────────────────
 
@@ -276,7 +324,6 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         mb = self.menuBar()
-        mb.setStyleSheet("background:#08080a;border:none")
 
         file_menu = mb.addMenu("File")
         self._add_action(file_menu, "New Chat", "Ctrl+N", self._new_chat)
@@ -315,9 +362,17 @@ class MainWindow(QMainWindow):
         self._add_action(tools_menu, "Canvas…", "Ctrl+Shift+V", self._toggle_canvas)
         self._sidebar_mode_action = QAction("Sidebar Mode", self)
         self._sidebar_mode_action.setCheckable(True)
-        self._sidebar_mode_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self._sidebar_mode_action.setShortcut(QKeySequence("Ctrl+Shift+R"))
         self._sidebar_mode_action.triggered.connect(self._toggle_sidebar_mode)
         tools_menu.addAction(self._sidebar_mode_action)
+        self._simple_mode_action = QAction("Simple Mode (hide technical controls)", self)
+        self._simple_mode_action.setCheckable(True)
+        simple_init = self._sm.get("ui.simple_mode", True)
+        self._simple_mode_action.setChecked(simple_init if isinstance(simple_init, bool) else True)
+        self._simple_mode_action.toggled.connect(
+            lambda s: (self._sm.set("ui.simple_mode", s), self._apply_simple_mode(s))
+        )
+        tools_menu.addAction(self._simple_mode_action)
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Batch Processor…", "Ctrl+Shift+P", self._open_batch_tab)
         self._add_action(tools_menu, "Scheduled Tasks…", "Ctrl+Shift+T", self._open_scheduler_tab)
@@ -397,15 +452,15 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status)
 
         # Offline / local badge (always green when model loaded — differentiator vs cloud AI)
-        self._offline_badge = QLabel("⬤ Local")
-        self._offline_badge.setStyleSheet("color:#22c55e;font-size:11px;padding:0 8px")
+        self._offline_badge = QLabel("Local")
+        self._offline_badge.setProperty("class", "status-ok")
         self._offline_badge.setToolTip("Model running locally — no internet required")
         self._offline_badge.setVisible(False)
         self.status.addPermanentWidget(self._offline_badge)
 
         # Rich model indicator: name · size · t/s
         self._model_indicator = QLabel()
-        self._model_indicator.setStyleSheet("font-size:11px;color:#a1a1aa;padding:0 8px")
+        self._model_indicator.setProperty("class", "muted")
         self._model_indicator.setVisible(False)
         self.status.addPermanentWidget(self._model_indicator)
 
@@ -413,7 +468,7 @@ class MainWindow(QMainWindow):
         self._model_combo = QComboBox()
         self._model_combo.setFixedWidth(200)
         self._model_combo.setToolTip("Quick-switch model")
-        self._model_combo.setStyleSheet("font-size:11px")
+        self._model_combo.setAccessibleName("Quick switch active AI model")
         self._model_combo.currentTextChanged.connect(self._quick_switch_model)
         self.status.addPermanentWidget(self._model_combo)
 
@@ -429,15 +484,23 @@ class MainWindow(QMainWindow):
         self._update_status()
 
         # Sidebar signals
+        self._pending_settings_section = ""
         self.sidebar.new_chat_requested.connect(self._new_chat)
         self.sidebar.conversation_selected.connect(self._load_conversation)
         self.sidebar.conversation_deleted.connect(self._delete_conversation)
+        self.sidebar.settings_section_requested.connect(self._set_pending_settings_section)
         self.sidebar.settings_requested.connect(self._open_settings)
         self.sidebar.download_requested.connect(self._open_download)
         self.sidebar.branch_create_requested.connect(self._create_branch)
         self.sidebar.branch_switch_requested.connect(self._switch_branch)
         self.sidebar.branch_merge_requested.connect(self._merge_branch)
         self.sidebar.branch_delete_requested.connect(self._delete_branch)
+        self.chat.open_settings_requested.connect(lambda: self._open_settings_tab("Model"))
+        self._apply_simple_mode(
+            self._sm.get("ui.simple_mode", True)
+            if isinstance(self._sm.get("ui.simple_mode", True), bool)
+            else True
+        )
         self.sidebar.project_changed.connect(self._on_project_filter)
         self.sidebar.btn_new_project.clicked.connect(self._new_project)
         self.sidebar.project_list.itemDoubleClicked.connect(
@@ -493,7 +556,9 @@ class MainWindow(QMainWindow):
             if hasattr(self, '_tray'):
                 self._tray.set_status(f"Model: {name}")
         else:
-            self.status.showMessage("No model loaded — press ↓ to download or ⚙ to configure")
+            self.status.showMessage(
+                "No AI model loaded — open Models to download or Settings to choose a file"
+            )
             self.sidebar.set_model_label("No model loaded")
             self.chat.thinking_bar.set_model("")
             self._model_indicator.setVisible(False)
@@ -508,11 +573,15 @@ class MainWindow(QMainWindow):
         self._update_status()
 
     def _scan_model_paths(self) -> list:
+        from backend.model_downloader import default_models_dir
+
         candidates = []
         home = Path.home()
-        for root in [home / ".nexus" / "models", home / "Models", Path(".")]:
+        for root in [default_models_dir(), home / "nexus-models", home / "Models", Path(".")]:
             if root.is_dir():
-                candidates.extend(root.glob("*.gguf"))
+                for p in root.glob("*.gguf"):
+                    if p not in candidates:
+                        candidates.append(p)
         cur = self._sm.get("model.path", "")
         if cur:
             p = Path(cur)
@@ -820,7 +889,7 @@ class MainWindow(QMainWindow):
             "new_branch":     self._create_branch,
             "agent":          self._open_agent_tab,
             "memory":         self._open_memory_tab,
-            "model_browser":  lambda: self._open_settings_tab("Models"),
+            "model_browser":  lambda: self._open_settings_tab("Model"),
             "toggle_theme":   self._toggle_theme,
         }
         fn = dispatch.get(action_id)
@@ -918,10 +987,15 @@ class MainWindow(QMainWindow):
 
     # ── Settings ──────────────────────────────────────────────────────────────
 
-    def _open_settings_tab(self, tab_name: str):
-        """Open settings dialog pre-navigated to a specific tab."""
+    def _set_pending_settings_section(self, section: str):
+        self._pending_settings_section = section
+
+    def _build_settings_dialog(self) -> SettingsDialog:
         dlg = SettingsDialog(
-            self._mm, self._sm, self._cm, self,
+            self._mm,
+            self._sm,
+            self._cm,
+            self,
             memory_vault=self._memory_vault,
             sync_manager=self._sync_manager,
             doc_indexer=self._doc_indexer,
@@ -930,16 +1004,21 @@ class MainWindow(QMainWindow):
             auto_manager=self._auto_mgr,
         )
         dlg.accent_changed.connect(self._on_accent_changed)
+        dlg.theme_changed.connect(self._apply_theme)
+        dlg.font_size_changed.connect(self._apply_theme)
+        dlg.simple_mode_changed.connect(self._apply_simple_mode)
         dlg.model_loaded.connect(self._update_status)
         dlg.model_unloaded.connect(self._update_status)
         dlg.api_server_toggled.connect(self._on_api_toggled)
         dlg.mcp_connect_requested.connect(self._mcp_connect)
         dlg.mcp_disconnect_requested.connect(self._mcp_disconnect)
-        # Navigate to the requested tab
-        for i in range(dlg.tabs.count()):
-            if dlg.tabs.tabText(i) == tab_name:
-                dlg.tabs.setCurrentIndex(i)
-                break
+        dlg.file_query_requested.connect(lambda q, _ctx: self.chat.send_message(q))
+        return dlg
+
+    def _open_settings_tab(self, tab_name: str):
+        """Open settings dialog pre-navigated to a specific tab."""
+        dlg = self._build_settings_dialog()
+        dlg.select_tab(tab_name)
         dlg.exec()
 
     def _open_agent_tab(self):
@@ -980,25 +1059,17 @@ class MainWindow(QMainWindow):
     def _on_folder_changed(self, conv_id: str, folder: str):
         if conv_id in self._all_convs:
             self._all_convs[conv_id]["folder"] = folder
-            self._save_conversations()
-            self.sidebar.render_conversations(list(self._all_convs.values()), self._conv)
+            self._sm.save_conversation(self._all_convs[conv_id])
+            self._apply_project_filter()
+            if self._conv and self._conv.get("id") == conv_id:
+                self.sidebar.select_conversation(conv_id)
 
     def _open_settings(self):
-        dlg = SettingsDialog(
-            self._mm, self._sm, self._cm, self,
-            memory_vault=self._memory_vault,
-            sync_manager=self._sync_manager,
-            doc_indexer=self._doc_indexer,
-            rag_engine=self._rag_engine,
-            agent_runner=self._agent_runner,
-            auto_manager=self._auto_mgr,
-        )
-        dlg.accent_changed.connect(self._on_accent_changed)
-        dlg.model_loaded.connect(self._update_status)
-        dlg.model_unloaded.connect(self._update_status)
-        dlg.api_server_toggled.connect(self._on_api_toggled)
-        dlg.mcp_connect_requested.connect(self._mcp_connect)
-        dlg.mcp_disconnect_requested.connect(self._mcp_disconnect)
+        section = getattr(self, "_pending_settings_section", "")
+        self._pending_settings_section = ""
+        dlg = self._build_settings_dialog()
+        if section:
+            dlg.select_tab(section)
         dlg.exec()
 
     def _open_download(self):
@@ -1013,17 +1084,19 @@ class MainWindow(QMainWindow):
                 self._load_model_with_autotune(new_path)
 
     def _on_accent_changed(self, color: str):
-        self.setStyleSheet(stylesheet(color))
+        self._apply_theme()
         from ui.app_icon import create_icon
+        from PySide6.QtWidgets import QApplication
         icon = create_icon(color)
         self.setWindowIcon(icon)
-        from PySide6.QtWidgets import QApplication
         QApplication.instance().setWindowIcon(icon)
 
     def _on_api_toggled(self, enabled: bool, port: int):
         from backend import api_server
         if enabled:
             api_server.run_in_thread(port)
+        else:
+            api_server.stop_server()
 
     def _confirm_mcp_command(self, command: str) -> bool:
         """Ask user to approve a stdio MCP command on first use."""
@@ -1177,6 +1250,7 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _quit_app(self):
+        self._save_window_state()
         self._save_current()
         self._mcpm.disconnect_all()
         self._hotkeys.stop()
@@ -1438,24 +1512,27 @@ class MainWindow(QMainWindow):
     def _open_marketplace(self):
         self._marketplace_panel.setVisible(not self._marketplace_panel.isVisible())
 
-    def _on_marketplace_download(self, repo: str, name: str):
+    def _on_marketplace_download(self, repo: str, _name: str = ""):
         from ui.download_dialog import DownloadDialog
-        dlg = DownloadDialog(repo, self._sm, parent=self)
+        dlg = DownloadDialog(self._sm, self, initial_repo=repo)
         dlg.exec()
 
     def _open_branch_tree(self):
         from ui.branch_visualizer import BranchVisualizer
-        from backend.branch_tree import build_tree
-        conv = self._cm.get_current_conversation() if hasattr(self._cm, 'get_current_conversation') else None
+        conv = self._conv
         if conv is None:
-            from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(self, "Branch Tree", "No active conversation.")
             return
-        root = build_tree(conv)
-        dlg = BranchVisualizer(root, parent=self)
-        dlg.switch_requested.connect(lambda bid: self._cm.switch_branch(bid) if hasattr(self._cm, 'switch_branch') else None)
-        dlg.setWindowTitle("Branch Tree")
-        dlg.resize(600, 400)
+        accent = self._sm.get("appearance.accent", "#2563eb")
+        theme = self._sm.get("appearance.theme", "dark")
+        if theme == "system":
+            theme = get_system_theme()
+        dlg = BranchVisualizer(parent=self, theme_mode=theme, accent=accent)
+        dlg.load_conversation(conv)
+        dlg.switch_requested.connect(self._switch_branch)
+        dlg.create_requested.connect(self._create_branch)
+        dlg.setWindowTitle("Conversation Drafts")
+        dlg.resize(600, 420)
         dlg.show()
 
     def _open_team_config(self):
@@ -1633,6 +1710,7 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, event):
+        self._save_window_state()
         if self._sm.get("minimize_to_tray", True):
             event.ignore()
             self.hide()
