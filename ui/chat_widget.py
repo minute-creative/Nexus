@@ -527,13 +527,14 @@ class MessageBubble(QFrame):
         self.think_browser = QTextBrowser()
         self.img_label = QLabel()
         self.img_label.setVisible(False)
+        self._syncing_height = False
         self.content = QTextBrowser()
         self.content.setOpenExternalLinks(True)
         self.content.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.content.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.content.setStyleSheet("background:transparent;border:none;")
         self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        self.content.document().contentsChanged.connect(self._sync_doc_height)
+        self.content.document().documentLayout().documentSizeChanged.connect(self._sync_doc_height)
 
         if self.role == "user":
             outer = QVBoxLayout(self)
@@ -667,23 +668,21 @@ class MessageBubble(QFrame):
         col.addLayout(actions)
         outer.addLayout(col, 1)
 
-    def _sync_doc_height(self):
-        doc = self.content.document()
-        w = max(220, self.content.viewport().width() or 560)
-        if self.role == "user":
-            doc.setTextWidth(-1)
-            ideal = doc.idealWidth() + 16
-            target_w = min(600, max(120, int(ideal)))
-            self.content.setMinimumWidth(target_w)
-            doc.setTextWidth(target_w)
-        else:
-            doc.setTextWidth(w)
-        h = int(doc.size().height()) + 8
-        self.content.setFixedHeight(max(26, h))
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._sync_doc_height()
+    def _sync_doc_height(self, _size=None):
+        if getattr(self, "_syncing_height", False):
+            return
+        self._syncing_height = True
+        try:
+            doc = self.content.document()
+            if self.role == "user":
+                ideal = doc.idealWidth() + 18
+                target_w = min(600, max(120, int(ideal)))
+                if self.content.minimumWidth() != target_w:
+                    self.content.setFixedWidth(target_w)
+            h = int(doc.size().height()) + 8
+            self.content.setFixedHeight(max(26, h))
+        finally:
+            self._syncing_height = False
 
     def _toggle_think(self, checked: bool):
         self.think_browser.setVisible(checked)
