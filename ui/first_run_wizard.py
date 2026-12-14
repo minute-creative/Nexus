@@ -34,7 +34,7 @@ class FirstRunWizard(QWizard):
         self._hw_info = None
         self._model_path = ""
 
-        self.setWindowTitle("Welcome to Nexus")
+        self.setWindowTitle("Welcome to MiniKeep.ai")
         self.setWindowIcon(create_icon())
         self.setWizardStyle(QWizard.ModernStyle)
         self.setMinimumSize(680, 520)
@@ -85,7 +85,7 @@ class FirstRunWizard(QWizard):
 class WelcomePage(QWizardPage):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setTitle("Welcome to Nexus")
+        self.setTitle("Welcome to MiniKeep.ai")
         self.setSubTitle("Your private AI assistant. Everything stays on your computer.")
 
         layout = QVBoxLayout(self)
@@ -536,7 +536,7 @@ class DownloadPage(QWizardPage):
 
         layout.addStretch()
 
-        skip_btn = QPushButton("Skip for now — open Nexus without downloading a model")
+        skip_btn = QPushButton("Skip for now — open MiniKeep.ai without downloading a model")
         skip_btn.setProperty("class", "ghost")
         skip_btn.setAccessibleName("Skip model download")
         skip_btn.clicked.connect(self._on_skip)

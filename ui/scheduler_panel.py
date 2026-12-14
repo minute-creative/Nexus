@@ -91,7 +91,7 @@ class SchedulerPanel(QWidget):
 
         layout.addWidget(QLabel("<b style='font-size:16px'>Scheduled Tasks</b>"))
         desc = QLabel(
-            "Tasks run automatically while Nexus is open. "
+            "Tasks run automatically while MiniKeep.ai is open. "
             "Results appear as new conversations."
         )
         desc.setWordWrap(True)

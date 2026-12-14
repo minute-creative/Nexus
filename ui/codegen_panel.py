@@ -89,11 +89,11 @@ class CodeGenPanel(QWidget):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        header = QLabel("Nexus Self-Dev")
+        header = QLabel("MiniKeep.ai Self-Dev")
         header.setProperty("class", "heading")
         layout.addWidget(header)
 
-        sub = QLabel("Generate Nexus modules using the loaded model")
+        sub = QLabel("Generate MiniKeep.ai modules using the loaded model")
         sub.setProperty("class", "muted")
         layout.addWidget(sub)
 

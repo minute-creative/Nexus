@@ -45,7 +45,7 @@ class AgentPanel(QWidget):
         top_layout.addWidget(QLabel("Task / Instruction"))
         self._task_input = QPlainTextEdit()
         self._task_input.setPlaceholderText(
-            "Describe what you want Nexus to do…\n"
+            "Describe what you want MiniKeep.ai to do…\n"
             "e.g. 'List files in ~/Documents and summarise what you find.'"
         )
         self._task_input.setMaximumHeight(100)

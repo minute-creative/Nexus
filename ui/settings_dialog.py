@@ -904,7 +904,7 @@ class SettingsDialog(QDialog):
         custom_row = QHBoxLayout()
         self.accent_preview = QLabel()
         self.accent_preview.setFixedSize(28, 28)
-        current = self._sm_str("appearance.accent", "#2563eb")
+        current = self._sm_str("appearance.accent", "#8B5CF6")
         self.accent_preview.setStyleSheet(f"background: {current}; border-radius: 14px;")
         custom_row.addWidget(self.accent_preview)
         btn_custom = QPushButton("Custom Color...")
@@ -976,7 +976,7 @@ class SettingsDialog(QDialog):
         self.accent_changed.emit(color)
 
     def _pick_custom(self):
-        current = self._sm_str("appearance.accent", "#2563eb")
+        current = self._sm_str("appearance.accent", "#8B5CF6")
         color = QColorDialog.getColor(QColor(current), self, "Pick Accent Color")
         if color.isValid():
             self._set_accent(color.name())

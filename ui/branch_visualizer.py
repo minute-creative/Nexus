@@ -21,7 +21,7 @@ class _TreeCanvas(QWidget):
     """Custom widget that paints the branch tree using active theme tokens."""
     node_clicked = Signal(str)
 
-    def __init__(self, theme_mode: str = "dark", accent: str = "#2563eb", parent=None):
+    def __init__(self, theme_mode: str = "dark", accent: str = "#8B5CF6", parent=None):
         super().__init__(parent)
         self._root: BranchNode | None = None
         self._rects: dict[str, QRect] = {}
@@ -190,7 +190,7 @@ class BranchVisualizer(QWidget):
     switch_requested = Signal(str)
     create_requested = Signal()
 
-    def __init__(self, parent=None, theme_mode: str = "dark", accent: str = "#2563eb"):
+    def __init__(self, parent=None, theme_mode: str = "dark", accent: str = "#8B5CF6"):
         super().__init__(parent)
         self.setWindowTitle("Conversation Drafts")
         self.setMinimumSize(420, 320)

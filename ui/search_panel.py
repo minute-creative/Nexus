@@ -53,11 +53,6 @@ class SearchPanel(QWidget):
         layout.addWidget(self._status)
 
         self._results = QListWidget()
-        self._results.setStyleSheet(
-            "QListWidget { background: #18181b; border: 1px solid #3f3f46; border-radius: 6px; }"
-            "QListWidget::item { padding: 8px; border-bottom: 1px solid #27272a; color: #f4f4f5; }"
-            "QListWidget::item:selected { background: #2563eb; }"
-        )
         self._results.itemDoubleClicked.connect(self._on_item_activated)
         layout.addWidget(self._results, 1)
 

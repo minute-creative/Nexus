@@ -34,7 +34,7 @@ class BrowserWindow(QWidget):
 
     def __init__(self, model_manager, settings_manager, parent=None):
         super().__init__(parent, Qt.Window)
-        self.setWindowTitle("Nexus Web Reader")
+        self.setWindowTitle("MiniKeep.ai Web Reader")
         self.resize(900, 700)
         self._mm = model_manager
         self._sm = settings_manager

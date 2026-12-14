@@ -135,7 +135,7 @@ class Sidebar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(268)
+        self.setFixedWidth(286)
         self._conversations = []
         self._simple_mode = True
         self._setup_ui()
@@ -152,9 +152,25 @@ class Sidebar(QWidget):
         nav_outer.setContentsMargins(10, 10, 10, 8)
         nav_outer.setSpacing(8)
 
+        # MiniKeep.ai Brand Row
+        from ui.app_icon import create_pixmap
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(2, 0, 2, 2)
+        brand_row.setSpacing(8)
+        brand_logo = QLabel()
+        brand_logo.setPixmap(create_pixmap(24))
+        brand_logo.setFixedSize(24, 24)
+        brand_row.addWidget(brand_logo)
+        brand_name = QLabel("MiniKeep<span style='color:#8B5CF6;'>.ai</span>")
+        brand_name.setTextFormat(Qt.RichText)
+        brand_name.setStyleSheet("font-size: 15px; font-weight: 700; letter-spacing: -0.03em; background: transparent;")
+        brand_row.addWidget(brand_name)
+        brand_row.addStretch()
+        nav_outer.addLayout(brand_row)
+
         self._btn_new_chat = QPushButton("+ New Chat")
         self._btn_new_chat.setProperty("class", "primary")
-        self._btn_new_chat.setFixedHeight(34)
+        self._btn_new_chat.setFixedHeight(36)
         self._btn_new_chat.setToolTip("Start a new conversation (Ctrl+N)")
         self._btn_new_chat.setAccessibleName("Start a new conversation")
         self._btn_new_chat.setCursor(Qt.PointingHandCursor)

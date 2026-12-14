@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -164,18 +165,18 @@ def _md_to_html(text: str) -> str:
     def _code_block(m):
         lang, code = m.group(1) or "", m.group(2)
         hl = _highlight(code, lang)
-        lb = f'<span style="color:#8e8e9a;font-size:11px">{lang}</span>' if lang else ""
+        lb = f'<span style="color:#9CA0B6;font-size:11px;font-weight:600">{lang or "code"}</span>'
         return (
-            '<div style="background:#0d1117;border:1px solid #27272a;border-radius:8px;margin:8px 0;padding:0">'
-            f'<div style="padding:4px 12px;border-bottom:1px solid #1f1f23">{lb}</div>'
+            '<div style="background:#07080D;border:1px solid #212332;border-radius:10px;margin:8px 0;padding:0">'
+            f'<div style="background:#181A25;padding:5px 12px;border-bottom:1px solid #212332">{lb}</div>'
             '<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',Consolas,monospace;font-size:13px;'
             f'line-height:1.5;overflow-x:auto;white-space:pre-wrap">{hl}</pre></div>'
         )
 
     text = _RE_CODE_BLOCK.sub(_code_block, text)
     text = _RE_INLINE_CODE.sub(
-        r'<code style="background:#1e1e2e;border:1px solid #27272a;border-radius:3px;'
-        r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#c3e88d">\1</code>',
+        r'<code style="background:#181A25;border:1px solid #212332;border-radius:4px;'
+        r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#67E8F9">\1</code>',
         text,
     )
     text = _RE_BOLD_ITALIC.sub(r"<b><em>\1</em></b>", text)
@@ -184,7 +185,7 @@ def _md_to_html(text: str) -> str:
     text = _RE_H3.sub(r'<h3 style="margin:12px 0 4px">\1</h3>', text)
     text = _RE_H2.sub(r'<h2 style="margin:14px 0 6px">\1</h2>', text)
     text = _RE_H1.sub(r'<h1 style="margin:16px 0 8px">\1</h1>', text)
-    text = _RE_HR.sub('<hr style="border:none;border-top:1px solid #27272a;margin:12px 0">', text)
+    text = _RE_HR.sub('<hr style="border:none;border-top:1px solid #212332;margin:12px 0">', text)
 
     def _table(m):
         rows = m.group(0).strip().split("\n")
@@ -194,8 +195,8 @@ def _md_to_html(text: str) -> str:
                 continue
             cells = [c.strip() for c in row.strip().strip("|").split("|")]
             tag = "th" if i == 0 else "td"
-            st = "background:#18181b;font-weight:600" if i == 0 else "background:#0d0d0f"
-            style = f'style="border:1px solid #27272a;padding:6px 12px;text-align:left;{st}"'
+            st = "background:#181A25;font-weight:600" if i == 0 else "background:#0B0B10"
+            style = f'style="border:1px solid #212332;padding:6px 12px;text-align:left;{st}"'
             html += "<tr>" + "".join(f"<{tag} {style}>{c}</{tag}>" for c in cells) + "</tr>"
         return html + "</table>"
 
@@ -519,74 +520,92 @@ class MessageBubble(QFrame):
         return "".join(self._think_parts)
 
     def _setup_ui(self):
-        self.setProperty("class", "bubble-user" if self.role == "user" else "bubble-ai")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(6)
-
-        hdr = QHBoxLayout()
-        hdr.setSpacing(6)
-        role_label = QLabel("You" if self.role == "user" else "Nexus")
-        role_label.setProperty("class", "role-user" if self.role == "user" else "role-ai")
-        hdr.addWidget(role_label)
-        hdr.addStretch()
+        self.setProperty("class", "turn-row")
+        self.think_container = QWidget()
+        self.think_container.setVisible(False)
+        self.btn_think = QPushButton("> Show reasoning")
+        self.think_browser = QTextBrowser()
+        self.img_label = QLabel()
+        self.img_label.setVisible(False)
+        self._syncing_height = False
+        self.content = QTextBrowser()
+        self.content.setOpenExternalLinks(True)
+        self.content.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.content.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.content.setStyleSheet("background:transparent;border:none;")
+        self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self.content.document().documentLayout().documentSizeChanged.connect(self._sync_doc_height)
 
         if self.role == "user":
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 4, 0, 4)
+            outer.setSpacing(4)
+
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addStretch(1)
+
+            card = QFrame()
+            card.setProperty("class", "bubble-user")
+            card.setMaximumWidth(640)
+            card.setMinimumWidth(140)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(16, 11, 16, 11)
+            cl.setSpacing(6)
+            cl.addWidget(self.img_label)
+            cl.addWidget(self.content)
+            row.addWidget(card)
+            outer.addLayout(row)
+
+            meta = QHBoxLayout()
+            meta.setContentsMargins(0, 0, 4, 0)
+            meta.setSpacing(6)
+            meta.addStretch(1)
+            role_label = QLabel("You")
+            role_label.setProperty("class", "muted")
+            meta.addWidget(role_label)
             btn_edit = QPushButton("Edit")
             btn_edit.setProperty("class", "ghost")
-            btn_edit.setFixedHeight(24)
+            btn_edit.setFixedHeight(22)
             btn_edit.setAccessibleName("Edit this message")
             btn_edit.setCursor(Qt.PointingHandCursor)
             btn_edit.clicked.connect(lambda: self.edit_requested.emit(self._full_text, self.msg_index))
-            hdr.addWidget(btn_edit)
+            meta.addWidget(btn_edit)
+            outer.addLayout(meta)
+            return
 
-        if self.role == "assistant":
-            btn_regen = QPushButton("Retry")
-            btn_regen.setProperty("class", "ghost")
-            btn_regen.setFixedHeight(24)
-            btn_regen.setAccessibleName("Regenerate reply")
-            btn_regen.setCursor(Qt.PointingHandCursor)
-            btn_regen.clicked.connect(lambda: self.regenerate_requested.emit(self.msg_index))
-            hdr.addWidget(btn_regen)
+        # Assistant turn: left G4 Capsule avatar + prose column + bottom action bar
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 8, 0, 8)
+        outer.setSpacing(12)
 
-            btn_copy = QPushButton("Copy")
-            btn_copy.setProperty("class", "ghost")
-            btn_copy.setFixedHeight(24)
-            btn_copy.setAccessibleName("Copy reply text")
-            btn_copy.setCursor(Qt.PointingHandCursor)
-            btn_copy.clicked.connect(self._copy)
-            hdr.addWidget(btn_copy)
+        from ui.app_icon import create_pixmap
+        avatar_col = QVBoxLayout()
+        avatar_col.setContentsMargins(0, 2, 0, 0)
+        avatar = QLabel()
+        avatar.setPixmap(create_pixmap(28))
+        avatar.setFixedSize(28, 28)
+        avatar.setStyleSheet("background:transparent;")
+        avatar_col.addWidget(avatar)
+        avatar_col.addStretch(1)
+        outer.addLayout(avatar_col)
 
-            self.btn_speak = QPushButton("Read")
-            self.btn_speak.setProperty("class", "ghost")
-            self.btn_speak.setFixedHeight(24)
-            self.btn_speak.setToolTip("Read aloud")
-            self.btn_speak.setAccessibleName("Read reply aloud")
-            self.btn_speak.setCursor(Qt.PointingHandCursor)
-            self.btn_speak.clicked.connect(lambda: self.speak_requested.emit(self._full_text))
-            hdr.addWidget(self.btn_speak)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(6)
 
-            for action_key, action_label in [
-                ("shorter", "Shorter"),
-                ("longer", "More detail"),
-                ("continue", "Continue"),
-            ]:
-                btn = QPushButton(action_label)
-                btn.setProperty("class", "ghost")
-                btn.setFixedHeight(24)
-                btn.setCursor(Qt.PointingHandCursor)
-                btn.clicked.connect(
-                    lambda checked=False, k=action_key: self.transform_requested.emit(k, self._full_text)
-                )
-                hdr.addWidget(btn)
-        layout.addLayout(hdr)
+        hdr = QHBoxLayout()
+        hdr.setSpacing(6)
+        role_label = QLabel("MiniKeep.ai")
+        role_label.setProperty("class", "role-ai")
+        hdr.addWidget(role_label)
+        hdr.addStretch()
+        col.addLayout(hdr)
 
         # Collapsible thinking notes
-        self.think_container = QWidget()
         tl = QVBoxLayout(self.think_container)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(4)
-        self.btn_think = QPushButton("> Show reasoning")
         self.btn_think.setProperty("class", "think-toggle")
         self.btn_think.setCheckable(True)
         self.btn_think.setAccessibleName("Toggle assistant reasoning notes")
@@ -594,23 +613,76 @@ class MessageBubble(QFrame):
         self.btn_think.clicked.connect(self._toggle_think)
         tl.addWidget(self.btn_think)
 
-        self.think_browser = QTextBrowser()
         self.think_browser.setProperty("class", "think-box")
         self.think_browser.setVisible(False)
         self.think_browser.setMaximumHeight(200)
         tl.addWidget(self.think_browser)
-        self.think_container.setVisible(False)
-        layout.addWidget(self.think_container)
+        col.addWidget(self.think_container)
 
-        self.img_label = QLabel()
-        self.img_label.setVisible(False)
-        layout.addWidget(self.img_label)
+        col.addWidget(self.img_label)
+        col.addWidget(self.content)
 
-        self.content = QTextBrowser()
-        self.content.setOpenExternalLinks(True)
-        self.content.setStyleSheet("background:transparent;border:none;")
-        self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        layout.addWidget(self.content)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 2, 0, 0)
+        actions.setSpacing(4)
+
+        btn_copy = QPushButton("Copy")
+        btn_copy.setProperty("class", "ghost")
+        btn_copy.setFixedHeight(24)
+        btn_copy.setAccessibleName("Copy reply text")
+        btn_copy.setCursor(Qt.PointingHandCursor)
+        btn_copy.clicked.connect(self._copy)
+        actions.addWidget(btn_copy)
+
+        btn_regen = QPushButton("Retry")
+        btn_regen.setProperty("class", "ghost")
+        btn_regen.setFixedHeight(24)
+        btn_regen.setAccessibleName("Regenerate reply")
+        btn_regen.setCursor(Qt.PointingHandCursor)
+        btn_regen.clicked.connect(lambda: self.regenerate_requested.emit(self.msg_index))
+        actions.addWidget(btn_regen)
+
+        self.btn_speak = QPushButton("Read")
+        self.btn_speak.setProperty("class", "ghost")
+        self.btn_speak.setFixedHeight(24)
+        self.btn_speak.setToolTip("Read aloud")
+        self.btn_speak.setAccessibleName("Read reply aloud")
+        self.btn_speak.setCursor(Qt.PointingHandCursor)
+        self.btn_speak.clicked.connect(lambda: self.speak_requested.emit(self._full_text))
+        actions.addWidget(self.btn_speak)
+
+        for action_key, action_label in [
+            ("shorter", "Shorter"),
+            ("longer", "More detail"),
+            ("continue", "Continue"),
+        ]:
+            btn = QPushButton(action_label)
+            btn.setProperty("class", "ghost")
+            btn.setFixedHeight(24)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(
+                lambda checked=False, k=action_key: self.transform_requested.emit(k, self._full_text)
+            )
+            actions.addWidget(btn)
+        actions.addStretch(1)
+        col.addLayout(actions)
+        outer.addLayout(col, 1)
+
+    def _sync_doc_height(self, _size=None):
+        if getattr(self, "_syncing_height", False):
+            return
+        self._syncing_height = True
+        try:
+            doc = self.content.document()
+            if self.role == "user":
+                ideal = doc.idealWidth() + 18
+                target_w = min(600, max(120, int(ideal)))
+                if self.content.minimumWidth() != target_w:
+                    self.content.setFixedWidth(target_w)
+            h = int(doc.size().height()) + 8
+            self.content.setFixedHeight(max(26, h))
+        finally:
+            self._syncing_height = False
 
     def _toggle_think(self, checked: bool):
         self.think_browser.setVisible(checked)
@@ -850,24 +922,41 @@ class WelcomeScreen(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(48, 60, 48, 32)
-        layout.setSpacing(14)
+        outer_wrap = QVBoxLayout(self)
+        outer_wrap.setContentsMargins(32, 36, 32, 24)
+        outer_wrap.setSpacing(0)
+        outer_wrap.addStretch(2)
 
-        layout.addStretch(2)
+        center_row = QHBoxLayout()
+        center_row.addStretch(1)
 
-        title = QLabel("Nexus")
+        box = QWidget()
+        box.setMaximumWidth(720)
+        box.setMinimumWidth(460)
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        from ui.app_icon import create_pixmap
+        logo = QLabel()
+        logo.setPixmap(create_pixmap(56))
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setStyleSheet("background: transparent;")
+        layout.addWidget(logo)
+
+        title = QLabel("MiniKeep<span style='color:#8B5CF6;'>.ai</span>")
+        title.setTextFormat(Qt.RichText)
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size: 32px; font-weight: 700; background: transparent;")
+        title.setStyleSheet("font-size: 32px; font-weight: 700; letter-spacing: -0.04em; background: transparent;")
         layout.addWidget(title)
 
-        sub = QLabel("Your private AI assistant on Windows. Fast, offline, under your control.")
+        sub = QLabel("Your private AI workstation on Windows. Persistent KV context, local files, and branching.")
         sub.setAlignment(Qt.AlignCenter)
         sub.setProperty("class", "muted")
         sub.setWordWrap(True)
         layout.addWidget(sub)
 
-        layout.addSpacing(20)
+        layout.addSpacing(14)
 
         suggestions = [
             ("Help me write a clear email to...", "Draft an email", "Write a polite, concise message"),
@@ -875,23 +964,23 @@ class WelcomeScreen(QWidget):
             ("Summarize the key takeaways from this text:\n\n", "Summarize notes", "Turn long text into bullet points"),
             ("Help me write a Python script that ", "Write code", "Generate clean local Python scripts"),
         ]
-        grid = QHBoxLayout()
+        grid = QGridLayout()
         grid.setSpacing(10)
-        for prompt, label, desc in suggestions:
+        for idx, (prompt, label, desc) in enumerate(suggestions):
             btn = QPushButton(f"{label}\n{desc}")
             btn.setProperty("class", "card-btn")
-            btn.setMinimumHeight(76)
+            btn.setMinimumHeight(74)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setAccessibleName(f"Starter prompt: {label}")
             btn.clicked.connect(lambda _, p=prompt: self.prompt_clicked.emit(p))
-            grid.addWidget(btn)
+            grid.addWidget(btn, idx // 2, idx % 2)
         layout.addLayout(grid)
 
         disc_row = QHBoxLayout()
         disc_row.setSpacing(10)
         btn_files = QPushButton("Drop a PDF — ask it anything\nSearch indexed folders and local files")
         btn_files.setProperty("class", "card-btn")
-        btn_files.setMinimumHeight(60)
+        btn_files.setMinimumHeight(64)
         btn_files.setCursor(Qt.PointingHandCursor)
         btn_files.setAccessibleName("Open document library and file chat")
         btn_files.clicked.connect(self.open_files_requested.emit)
@@ -899,14 +988,17 @@ class WelcomeScreen(QWidget):
 
         btn_branches = QPushButton("Explore multiple answers — try branching\nCompare alternative drafts side by side")
         btn_branches.setProperty("class", "card-btn")
-        btn_branches.setMinimumHeight(60)
+        btn_branches.setMinimumHeight(64)
         btn_branches.setCursor(Qt.PointingHandCursor)
         btn_branches.setAccessibleName("Open conversation branch tree")
         btn_branches.clicked.connect(self.open_branches_requested.emit)
         disc_row.addWidget(btn_branches)
         layout.addLayout(disc_row)
 
-        layout.addStretch(3)
+        center_row.addWidget(box, 1)
+        center_row.addStretch(1)
+        outer_wrap.addLayout(center_row)
+        outer_wrap.addStretch(3)
 
 
 class ChatInput(QPlainTextEdit):
@@ -917,7 +1009,7 @@ class ChatInput(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setPlaceholderText(
-            "Ask Nexus anything... (Enter to send, Shift+Enter for new line)\n"
+            "Message MiniKeep.ai... (Enter to send, Shift+Enter for new line)\n"
             "Drop an image or voice note here to attach"
         )
         self.setAccessibleName("Message composer")
@@ -1034,7 +1126,7 @@ class ChatWidget(QWidget):
         tbl.addWidget(self.title_label)
 
         self.branch_label = QLabel()
-        self.branch_label.setProperty("class", "chip")
+        self.branch_label.setProperty("class", "branch-pill")
         self.branch_label.setVisible(False)
         tbl.addWidget(self.branch_label)
 
@@ -1153,8 +1245,8 @@ class ChatWidget(QWidget):
 
         self.messages_widget = QWidget()
         self.messages_layout = QVBoxLayout(self.messages_widget)
-        self.messages_layout.setContentsMargins(24, 20, 24, 20)
-        self.messages_layout.setSpacing(12)
+        self.messages_layout.setContentsMargins(48, 24, 48, 24)
+        self.messages_layout.setSpacing(14)
         self.messages_layout.addStretch()
         self.scroll.setWidget(self.messages_widget)
         layout.addWidget(self.scroll, 1)
@@ -1191,19 +1283,21 @@ class ChatWidget(QWidget):
 
         QShortcut(QKeySequence("Ctrl+F"), self, self._open_search)
 
-        # Composer footer
+        # Composer footer (unified Obsidian card matching prototype)
         input_area = QFrame()
         input_area.setProperty("class", "composer")
         ial = QVBoxLayout(input_area)
-        ial.setContentsMargins(16, 10, 16, 12)
+        ial.setContentsMargins(32, 8, 32, 14)
         ial.setSpacing(8)
 
-        self.thinking_bar = ThinkingBar()
-        ial.addWidget(self.thinking_bar)
+        # Quick prompt chips + active MCP status strip
+        top_strip = QHBoxLayout()
+        top_strip.setContentsMargins(0, 0, 0, 0)
+        top_strip.setSpacing(6)
 
         self._prompts_bar = QWidget()
         pb = QHBoxLayout(self._prompts_bar)
-        pb.setContentsMargins(0, 0, 0, 2)
+        pb.setContentsMargins(0, 0, 0, 0)
         pb.setSpacing(6)
         default_prompts = [
             ("Proofread", "Please proofread the following and suggest corrections:"),
@@ -1223,85 +1317,106 @@ class ChatWidget(QWidget):
             prompt_text = saved[i] if i < len(saved) else text
             pbtn.clicked.connect(lambda checked=False, t=prompt_text: self._on_pinned_prompt(t))
             pb.addWidget(pbtn)
-        pb.addStretch()
-        ial.addWidget(self._prompts_bar)
+        top_strip.addWidget(self._prompts_bar)
+        top_strip.addStretch(1)
 
         self.mcp_status = QLabel()
-        self.mcp_status.setProperty("class", "muted")
+        self.mcp_status.setProperty("class", "status-ok")
         self.mcp_status.setVisible(False)
-        ial.addWidget(self.mcp_status)
+        top_strip.addWidget(self.mcp_status)
+        ial.addLayout(top_strip)
+
+        # Unified rounded composer card
+        composer_card = QFrame()
+        composer_card.setProperty("class", "composer-card")
+        ccl = QVBoxLayout(composer_card)
+        ccl.setContentsMargins(12, 10, 12, 10)
+        ccl.setSpacing(8)
 
         self.attach_bar = QWidget()
         ab = QHBoxLayout(self.attach_bar)
-        ab.setContentsMargins(0, 0, 0, 0)
+        ab.setContentsMargins(4, 0, 4, 0)
         self._attach_thumb = QLabel()
-        self._attach_thumb.setFixedSize(40, 40)
+        self._attach_thumb.setFixedSize(36, 36)
         self._attach_thumb.setVisible(False)
         ab.addWidget(self._attach_thumb)
         self.attach_label = QLabel()
+        self.attach_label.setProperty("class", "muted")
         ab.addWidget(self.attach_label)
         btn_clear_img = QPushButton("Remove")
         btn_clear_img.setProperty("class", "ghost")
+        btn_clear_img.setFixedHeight(24)
         btn_clear_img.clicked.connect(self._clear_image)
         ab.addWidget(btn_clear_img)
         ab.addStretch()
         self.attach_bar.setVisible(False)
-        ial.addWidget(self.attach_bar)
+        ccl.addWidget(self.attach_bar)
 
         self.transcribe_bar = QProgressBar()
         self.transcribe_bar.setRange(0, 0)
         self.transcribe_bar.setFixedHeight(4)
         self.transcribe_bar.setTextVisible(False)
         self.transcribe_bar.setVisible(False)
-        ial.addWidget(self.transcribe_bar)
+        ccl.addWidget(self.transcribe_bar)
 
         self.transcribe_status = QLabel()
         self.transcribe_status.setProperty("class", "muted")
         self.transcribe_status.setVisible(False)
-        ial.addWidget(self.transcribe_status)
+        ccl.addWidget(self.transcribe_status)
 
-        input_row = QHBoxLayout()
-        input_row.setSpacing(8)
+        self.input = ChatInput()
+        self.input.setProperty("class", "composer-input")
+        self.input.submit.connect(self._send)
+        self.input.image_dropped.connect(self._attach_image)
+        self.input.audio_dropped.connect(self._transcribe_audio)
+        ccl.addWidget(self.input)
+
+        toolbar_row = QHBoxLayout()
+        toolbar_row.setContentsMargins(0, 0, 0, 0)
+        toolbar_row.setSpacing(6)
 
         btn_attach = QPushButton("Attach")
         btn_attach.setProperty("class", "chip")
-        btn_attach.setFixedHeight(40)
+        btn_attach.setFixedHeight(32)
+        btn_attach.setCursor(Qt.PointingHandCursor)
         btn_attach.setToolTip("Attach image (or drop audio/image into input)")
         btn_attach.setAccessibleName("Attach image file")
         btn_attach.clicked.connect(self._browse_image)
-        input_row.addWidget(btn_attach)
+        toolbar_row.addWidget(btn_attach)
 
         self.btn_mic = QPushButton("Voice")
         self.btn_mic.setProperty("class", "chip")
-        self.btn_mic.setFixedHeight(40)
+        self.btn_mic.setFixedHeight(32)
+        self.btn_mic.setCursor(Qt.PointingHandCursor)
         self.btn_mic.setToolTip("Record voice note (click to start/stop)")
         self.btn_mic.setAccessibleName("Record voice message")
         self.btn_mic.setCheckable(True)
         self.btn_mic.clicked.connect(self._toggle_recording)
-        input_row.addWidget(self.btn_mic)
+        toolbar_row.addWidget(self.btn_mic)
 
-        self.input = ChatInput()
-        self.input.submit.connect(self._send)
-        self.input.image_dropped.connect(self._attach_image)
-        self.input.audio_dropped.connect(self._transcribe_audio)
-        input_row.addWidget(self.input, 1)
+        self.thinking_bar = ThinkingBar()
+        toolbar_row.addWidget(self.thinking_bar)
+        toolbar_row.addStretch(1)
 
         self.btn_send = QPushButton("Send")
         self.btn_send.setProperty("class", "primary")
-        self.btn_send.setFixedSize(74, 42)
+        self.btn_send.setFixedSize(80, 34)
+        self.btn_send.setCursor(Qt.PointingHandCursor)
         self.btn_send.setAccessibleName("Send message")
         self.btn_send.clicked.connect(self._send)
-        input_row.addWidget(self.btn_send)
+        toolbar_row.addWidget(self.btn_send)
 
         self.btn_stop = QPushButton("Stop")
         self.btn_stop.setProperty("class", "danger")
-        self.btn_stop.setFixedSize(74, 42)
+        self.btn_stop.setFixedSize(80, 34)
+        self.btn_stop.setCursor(Qt.PointingHandCursor)
         self.btn_stop.setAccessibleName("Stop response generation")
         self.btn_stop.setVisible(False)
         self.btn_stop.clicked.connect(self._stop)
-        input_row.addWidget(self.btn_stop)
+        toolbar_row.addWidget(self.btn_stop)
 
-        ial.addLayout(input_row)
+        ccl.addLayout(toolbar_row)
+        ial.addWidget(composer_card)
         layout.addWidget(input_area)
 
     # ── Conversation management ───────────────────────────────────────────────
@@ -1976,7 +2091,7 @@ class ChatWidget(QWidget):
         self._scroll_to_bottom()
 
         if should_notify():
-            send_toast("Nexus", full_text[:80].replace("\n", " "))
+            send_toast("MiniKeep.ai", full_text[:80].replace("\n", " "))
 
         if self._memory_vault and self._mm.is_loaded():
             self._extract_turn_counter += 1
@@ -2076,7 +2191,7 @@ class ChatWidget(QWidget):
             elif role == "user":
                 lines.append(f"## You\n{content}\n")
             elif role == "assistant":
-                lines.append(f"## Nexus\n{content}\n")
+                lines.append(f"## MiniKeep.ai\n{content}\n")
         Path(path).write_text("\n".join(lines), encoding="utf-8")
 
     def _show_slow_explainer(self):
@@ -2124,7 +2239,7 @@ class ChatWidget(QWidget):
                 elif role == "user":
                     html_lines.append(f"<h3>You</h3><p>{content}</p>")
                 elif role == "assistant":
-                    html_lines.append(f"<h3>Nexus</h3><p>{content}</p>")
+                    html_lines.append(f"<h3>MiniKeep.ai</h3><p>{content}</p>")
             doc.setHtml("".join(html_lines))
             doc.print_(printer)
         except ImportError:

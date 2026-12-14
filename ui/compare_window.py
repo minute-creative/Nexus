@@ -98,7 +98,7 @@ class _ModelPane(QWidget):
 class CompareWindow(QMainWindow):
     def __init__(self, model_manager, available_model_paths: list[str], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Compare Models — Nexus")
+        self.setWindowTitle("Compare Models — MiniKeep.ai")
         self.resize(1100, 680)
         self._mm = model_manager
         self._paths = available_model_paths
