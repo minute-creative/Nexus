@@ -1,10 +1,13 @@
 name: CI
 
+# Cost rule: GitHub Free gives the whole minute-creative org 2,000 Actions minutes a month,
+# and Windows minutes count double. So pull requests run Linux checks only.
+# The Windows build and the build-<sha> release run by hand (Actions tab, Run workflow),
+# and version tags (v*) are built by build.yml.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   changes:
@@ -79,6 +82,7 @@ jobs:
   build-windows:
     name: Windows Build (${{ matrix.variant }})
     needs: changes
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     env:
       LLAMA_CPP_VERSION: "0.3.38"
@@ -278,7 +282,7 @@ jobs:
     name: Publish Release
     needs: [lint, build-windows]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
     steps:
