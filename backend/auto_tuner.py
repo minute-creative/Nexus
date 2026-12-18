@@ -81,6 +81,7 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # ── Read actual GGUF metadata if path is available ────────────────────
     block_count = 32
     embedding_dim = 4096
+    kv_width = 0
     model_ctx_limit = 8192
     file_size_mb = 0
 
@@ -89,6 +90,7 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
             meta = _read_gguf_info(model_path)
             block_count = meta.get("block_count", 32)
             embedding_dim = meta.get("embedding_length", 4096)
+            kv_width = meta.get("kv_width", 0)
             model_ctx_limit = meta.get("context_length", 8192)
             file_size_mb = meta.get("file_size_mb", 0)
             arch = meta.get("architecture", "unknown")
@@ -134,8 +136,10 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
 
     # ── Context size ─────────────────────────────────────────────────────
     # Balance between model's max context and available RAM
-    # KV cache memory ≈ 2 * n_layers * d_model * n_ctx * 2 bytes (FP16)
-    kv_per_token_mb = (2 * block_count * embedding_dim * 2) / (1024 * 1024)
+    # KV cache memory = 2 * n_layers * kv_width * n_ctx * 2 bytes (FP16)
+    # Most models share key and value heads, so the width is smaller than d_model.
+    kv_width = kv_width or embedding_dim
+    kv_per_token_mb = (2 * block_count * kv_width * 2) / (1024 * 1024)
 
     # Reserve RAM for model weights + system (keep 2GB free)
     ram_for_ctx = max(0, ram_mb - file_size_mb - 2048)
@@ -214,9 +218,9 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # Driver + allocator overhead (constant regardless of model)
     overhead_mb = 150
 
-    # KV cache VRAM: at F16 precision = 2 * layers * d_model * n_ctx * 2 bytes
+    # KV cache VRAM: at F16 precision = 2 * layers * kv_width * n_ctx * 2 bytes
     # At Q8: half that. We reserve for the target context length.
-    kv_f16_mb = (2 * block_count * embedding_dim * result.n_ctx * 2) / (1024 * 1024)
+    kv_f16_mb = (2 * block_count * kv_width * result.n_ctx * 2) / (1024 * 1024)
     kv_q8_mb  = kv_f16_mb * 0.50
     kv_q4_mb  = kv_f16_mb * 0.25
 
@@ -300,7 +304,7 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # by VRAM headroom at the chosen KV precision. Only raises, never lowers.
     if result.n_gpu_layers >= block_count and file_size_mb > 0:
         kv_factor = {1: 1.0, 8: 0.5, 2: 0.25}.get(result.type_k, 1.0)
-        kv_f16_per_token_mb = (2 * block_count * embedding_dim * 2) / (1024 * 1024)
+        kv_f16_per_token_mb = (2 * block_count * kv_width * 2) / (1024 * 1024)
         kv_per_token_mb = kv_f16_per_token_mb * kv_factor
         # Reserve weights + driver overhead + a compute buffer (flash-attn, batch).
         compute_reserve = max(256, int(gpu_vram * 0.08))

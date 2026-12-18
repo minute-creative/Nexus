@@ -13,6 +13,7 @@ _MAX_MEMORY_CHARS = 800
 
 # Sentences that signal user-preference facts to extract from assistant turns
 _EXTRACT_PATTERNS = [
+    re.compile(r"\b(I (prefer|like|love|hate|work|live|use|study|need|want|am)|I'm|my (name|job|team|project|wife|husband|partner|company))\b", re.I),
     re.compile(r"\buser (prefers?|likes?|wants?|hates?|dislikes?|loves?)\b", re.I),
     re.compile(r"\byou (mentioned|said|told me|prefer|like|want)\b", re.I),
     re.compile(r"\bremember (that|when|how)\b", re.I),
@@ -57,15 +58,17 @@ def inject_into_messages(
 
     Does not mutate the input list.
     """
-    prefix = build_system_prefix(vault, query, base_system)
+    has_system = bool(messages) and messages[0].get("role") == "system"
+    existing = messages[0].get("content", "") if has_system else ""
+    # Callers often pass the current system message as base_system: add it once.
+    base = "" if base_system.strip() == existing.strip() else base_system
+    prefix = build_system_prefix(vault, query, base)
     if not prefix:
         return messages
 
     result = []
-    has_system = messages and messages[0].get("role") == "system"
     if has_system:
         # Replace existing system message with memory-enriched version
-        existing = messages[0].get("content", "")
         merged = f"{prefix}\n\n{existing}" if existing else prefix
         result.append({"role": "system", "content": merged})
         result.extend(messages[1:])
@@ -78,39 +81,3 @@ def inject_into_messages(
 def should_extract(text: str) -> bool:
     """Quick heuristic: does this text likely contain extractable user facts?"""
     return any(p.search(text) for p in _EXTRACT_PATTERNS)
-
-
-def extract_facts_prompt(messages: list[dict]) -> str:
-    """Build a one-shot extraction prompt to pass to the model.
-
-    Returns a prompt string the caller should pass to ModelManager.complete().
-    Returns empty string if the conversation is too short to extract from.
-    """
-    user_turns = [m["content"] for m in messages if m.get("role") == "user"]
-    if len(user_turns) < 2:
-        return ""
-    # Last 4 turns of conversation
-    snippet = "\n".join(
-        f"{m['role'].upper()}: {m['content'][:200]}"
-        for m in messages[-8:]
-        if m.get("role") in ("user", "assistant")
-    )
-    return (
-        "List up to 5 facts about the user from this conversation. "
-        "Only include persistent preferences, background, or goals — not one-off requests. "
-        "Format: one fact per line, starting with '-'. "
-        "If none, reply with 'None'.\n\n"
-        f"{snippet}"
-    )
-
-
-def parse_extracted_facts(model_output: str) -> list[str]:
-    """Parse bullet-list model output into individual fact strings."""
-    facts = []
-    for line in model_output.splitlines():
-        line = line.strip()
-        if line.startswith("-"):
-            fact = line.lstrip("- ").strip()
-            if fact and fact.lower() != "none" and len(fact) > 8:
-                facts.append(fact)
-    return facts

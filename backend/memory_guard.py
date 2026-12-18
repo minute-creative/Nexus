@@ -18,31 +18,46 @@ def _available_ram_mb() -> float:
         return 0.0
 
 
-def estimate_load_mb(model_size_mb: int, n_ctx: int, n_gpu_layers: int = 0) -> float:
+_KV_BYTES_PER_VALUE = {1: 2.0, 8: 1.0625, 2: 0.5625}  # F16, Q8_0, Q4_0
+
+
+def kv_cache_mb(model_path: str, n_ctx: int, type_k: int = 1) -> float:
+    """Chat memory size from the GGUF file's own layer and head counts. 0 if unknown."""
+    from backend.machine_detector import read_gguf_meta
+    try:
+        meta = read_gguf_meta(model_path)
+        per_token = 2 * meta["block_count"] * meta["kv_width"] * _KV_BYTES_PER_VALUE.get(type_k, 2.0)
+        return per_token * n_ctx / (1024 * 1024)
+    except Exception:
+        return 0.0
+
+
+def estimate_load_mb(model_size_mb: int, n_ctx: int, n_gpu_layers: int = 0,
+                     kv_mb: float = 0.0) -> float:
     """Rough estimate of RAM needed to load and run this model.
 
     With mmap enabled (default), model weights are demand-paged so only a fraction
     is resident. KV cache is fully resident because it is written every token.
 
-    Rough formula (conservative):
-        kv_cache = 2 * n_ctx * hidden_dim * num_layers * element_size
-    We approximate hidden_dim * num_layers from model size:
-        A 7B-param model at 4-bit ≈ 4GB → kv_cache ≈ n_ctx * 0.5 KB/layer
-    Use 0.25 MB per 1024 context tokens as a simple per-model heuristic.
+    Pass *kv_mb* from kv_cache_mb() when the model file is known. Without it we
+    scale from Qwen3-8B Q4: a 5 GB file needs 144 MB per 1,024 tokens at F16.
     """
-    kv_cache_mb = (n_ctx / 1024) * 0.25 * max(model_size_mb / 1024, 1)
+    if kv_mb <= 0:
+        kv_mb = (n_ctx / 1024) * 144 * max(model_size_mb / 5000, 0.3)
     if n_gpu_layers == 0:
         # CPU-only: ~30% of model weights stay resident due to mmap + OS page cache
         weights_resident_mb = model_size_mb * 0.3
     else:
         # GPU-offloaded: weights on VRAM, almost nothing on RAM from weights
         weights_resident_mb = model_size_mb * 0.05
+        # The KV cache sits with the offloaded layers; some stays in system RAM.
+        kv_mb *= 0.25
     baseline_mb = 400  # process overhead, tokenizer, Python runtime
-    return kv_cache_mb + weights_resident_mb + baseline_mb
+    return kv_mb + weights_resident_mb + baseline_mb
 
 
 def check_before_load(model_size_mb: int, n_ctx: int,
-                      n_gpu_layers: int = 0) -> dict:
+                      n_gpu_layers: int = 0, kv_mb: float = 0.0) -> dict:
     """Check if loading a model is safe.
 
     Returns:
@@ -50,7 +65,7 @@ def check_before_load(model_size_mb: int, n_ctx: int,
          "estimated_mb": float, "available_mb": float}
     """
     available = _available_ram_mb()
-    estimated = estimate_load_mb(model_size_mb, n_ctx, n_gpu_layers)
+    estimated = estimate_load_mb(model_size_mb, n_ctx, n_gpu_layers, kv_mb)
     headroom = available - estimated
 
     if available == 0:

@@ -34,6 +34,10 @@ def _derive_key(password: str, salt: bytes) -> bytes:
     return base64.urlsafe_b64encode(dk)
 
 
+class VaultLocked(RuntimeError):
+    """The vault is encrypted and no key is loaded, so nothing may be written."""
+
+
 class MemoryVault:
     """Stores memories as markdown bullet lists.
 
@@ -80,6 +84,7 @@ class MemoryVault:
         (self.path / ".salt").write_bytes(salt)
         key = _derive_key(password, salt)
         self._fernet = Fernet(key)
+        self._save_pending_raw(self._load_pending_raw())
         # Re-encrypt any existing plaintext .md files
         for f in list(self._all_plaintext_files()):
             data = f.read_bytes()
@@ -106,6 +111,7 @@ class MemoryVault:
             break
         self._fernet = fernet
         self._index = None
+        self._seal_pending()
         return True
 
     def lock(self) -> None:
@@ -121,6 +127,7 @@ class MemoryVault:
         all_data: dict[Path, bytes] = {}
         for enc_file in self._all_enc_files():
             all_data[enc_file] = self._fernet.decrypt(enc_file.read_bytes())  # type: ignore[union-attr]
+        pending = self._load_pending_raw()
         # Write new salt + key
         from cryptography.fernet import Fernet
         salt = os.urandom(16)
@@ -129,6 +136,7 @@ class MemoryVault:
         self._fernet = Fernet(key)
         for enc_file, plaintext in all_data.items():
             enc_file.write_bytes(self._fernet.encrypt(plaintext))
+        self._save_pending_raw(pending)
         return True
 
     def remove_encryption(self, password: str) -> bool:
@@ -142,9 +150,11 @@ class MemoryVault:
             md_path = enc_file.parent / enc_file.stem  # preferences.md
             md_path.write_bytes(plaintext)
             enc_file.unlink()
+        pending = self._load_pending_raw()
         (self.path / ".salt").unlink(missing_ok=True)
         self._fernet = None
         self._index = None
+        self._save_pending_raw(pending)
         return True
 
     # ── OS-keychain encryption (no password) ─────────────────────────────────
@@ -160,6 +170,7 @@ class MemoryVault:
         key = secure_key.get_or_create_key(self._KEYCHAIN_KEY_NAME)
         self._fernet = Fernet(key.encode())
         (self.path / self._KEYCHAIN_MARKER).write_text("1")
+        self._seal_pending()
         for f in list(self._all_plaintext_files()):
             data = f.read_bytes()
             f.with_suffix(".md.enc").write_bytes(self._fernet.encrypt(data))
@@ -175,6 +186,7 @@ class MemoryVault:
             return False
         self._fernet = Fernet(key.encode())
         self._index = None
+        self._seal_pending()
         return True
 
     def auto_unlock(self) -> bool:
@@ -198,17 +210,19 @@ class MemoryVault:
             plaintext = self._fernet.decrypt(enc_file.read_bytes())  # type: ignore[union-attr]
             (enc_file.parent / enc_file.stem).write_bytes(plaintext)
             enc_file.unlink()
+        pending = self._load_pending_raw()
         (self.path / self._KEYCHAIN_MARKER).unlink(missing_ok=True)
         secure_key.delete_key(self._KEYCHAIN_KEY_NAME)
         self._fernet = None
         self._index = None
+        self._save_pending_raw(pending)
         return True
 
     # ── Public API ──────────────────────────────────────────────────────────
 
     def remember(self, category: str, fact: str, source_conv_id: str = "") -> bool:
         fact = fact.strip()
-        if not fact:
+        if not fact or self._is_locked():
             return False
         if self._is_duplicate(category, fact):
             return False
@@ -241,11 +255,14 @@ class MemoryVault:
         return f"What you know about this user:\n{lines}"
 
     def forget(self, fact: str) -> bool:
+        """Remove exactly *fact*. Longer facts that begin the same way stay."""
         fact = fact.strip()
+        if not fact or self._is_locked():
+            return False
         for file in self._all_files():
             content = self._read_file(file)
             lines = content.splitlines(keepends=True)
-            new_lines = [l for l in lines if not l.lstrip("- ").startswith(fact)]
+            new_lines = [l for l in lines if self._fact_of(l) != fact]
             if len(new_lines) < len(lines):
                 self._write_file(file, "".join(new_lines))
                 self._index = None
@@ -253,6 +270,9 @@ class MemoryVault:
         return False
 
     def wipe(self):
+        if self._is_locked():
+            raise VaultLocked("Unlock the memory vault first.")
+        self._save_pending_raw([])
         for file in self._all_files():
             text = self._read_file(file)
             header = "\n".join(l for l in text.splitlines() if l.startswith("#") or not l.startswith("-"))
@@ -285,24 +305,43 @@ class MemoryVault:
 
     # ── Pending Approval Queue ──────────────────────────────────────────────
 
+    def _seal_pending(self) -> None:
+        """Encrypt a suggestions file left in plain text by an older version."""
+        if self._fernet is not None and self._pending_path.exists():
+            self._save_pending_raw(self._load_pending_raw())
+
     def _load_pending_raw(self) -> list[dict]:
+        enc_path = self._pending_path.with_name("pending.json.enc")
         try:
-            if not self._pending_path.exists():
+            if self._pending_path.exists():
+                text = self._pending_path.read_text(encoding="utf-8")
+            elif enc_path.exists() and self._fernet is not None:
+                text = self._fernet.decrypt(enc_path.read_bytes()).decode("utf-8")
+            else:
                 return []
-            data = json.loads(self._pending_path.read_text(encoding="utf-8"))
+            data = json.loads(text)
             return data if isinstance(data, list) else []
         except Exception:
             return []
 
     def _save_pending_raw(self, entries: list[dict]) -> None:
+        if self._is_locked():
+            return
+        enc_path = self._pending_path.with_name("pending.json.enc")
+        text = json.dumps(entries, indent=2)
         try:
-            self._pending_path.write_text(json.dumps(entries, indent=2), encoding="utf-8")
-        except Exception:
+            if self._fernet is not None:
+                enc_path.write_bytes(self._fernet.encrypt(text.encode("utf-8")))
+                self._pending_path.unlink(missing_ok=True)
+            else:
+                self._pending_path.write_text(text, encoding="utf-8")
+                enc_path.unlink(missing_ok=True)
+        except OSError:
             pass
 
     def add_pending(self, category: str, fact: str, source_conv_id: str = "") -> str:
         fact = fact.strip()
-        if not fact:
+        if not fact or self._is_locked():
             return ""
         if self._is_duplicate(category, fact):
             return ""
@@ -339,6 +378,8 @@ class MemoryVault:
         entries = self._load_pending_raw()
         for entry in entries:
             if entry.get("id") == pending_id and entry.get("status") == "pending":
+                if self._is_locked():
+                    return False
                 self.remember(
                     entry.get("category", "facts"),
                     entry.get("fact", ""),
@@ -375,7 +416,10 @@ class MemoryVault:
         return _HEADERS.get(md_path.stem, f"# {md_path.stem.capitalize()}\n")
 
     def _write_file(self, md_path: Path, content: str) -> None:
-        """Write a category file, encrypting if vault is locked/encrypted."""
+        """Write a category file, encrypted when the vault is encrypted."""
+        if self._is_locked():
+            # Writing now would replace the encrypted file with a plain one.
+            raise VaultLocked("Unlock the memory vault first.")
         enc_path = md_path.with_name(md_path.name + ".enc")
         if self._fernet is not None:
             enc_path.write_bytes(self._fernet.encrypt(content.encode()))
@@ -404,6 +448,16 @@ class MemoryVault:
         return result
 
     # ── Internals ──────────────────────────────────────────────────────────
+
+    def _is_locked(self) -> bool:
+        return self.is_encrypted and self._fernet is None
+
+    @staticmethod
+    def _fact_of(line: str) -> str | None:
+        stripped = line.strip()
+        if not stripped.startswith("- "):
+            return None
+        return re.sub(r"\s*<!--.*?-->", "", stripped[2:]).strip()
 
     def _get_index(self) -> dict[str, set[str]]:
         if self._index is None:

@@ -57,9 +57,10 @@ from ui.finetune_panel import FinetunePanel
 from ui.model_marketplace import ModelMarketplace
 from ui.branch_visualizer import BranchVisualizer
 from ui.agent_panel import AgentPanel
-from backend.code_sandbox import run_code, format_result
 from backend.function_registry import FunctionRegistry
 from backend.team_config import TeamConfigManager
+from backend import tool_executor
+from backend.persona_engine import should_extract
 from backend.active_window import ActiveWindowWatcher
 from backend.audit_log import AuditLog
 from backend.computer_use import ComputerUseRunner, ComputerUseWorker
@@ -103,6 +104,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self._apply_theme()
         self._build_menu()
+        tool_executor.configure(self._sm)
         self._agent_runner = AgentRunner(self._mm, self._sm)
         self._auto_mgr = AutomationManager()
         self._setup_ui()
@@ -157,6 +159,7 @@ class MainWindow(QMainWindow):
         self._sync_manager.status_changed.connect(self._sync_dot.set_status)
         self.chat.set_memory_vault(self._memory_vault)
         self.chat.conversation_finished.connect(self._on_conversation_finished)
+        self.chat.conversation_changed.connect(self._save_chat)
         self.memories_pending.connect(lambda n: self.sidebar.set_badge("memory", n))
         self.chat.memories_pending.connect(self.memories_pending.emit)
         if hasattr(self._memory_vault, "pending_count"):
@@ -354,12 +357,13 @@ class MainWindow(QMainWindow):
 
         project_menu = mb.addMenu("Project")
         self._add_action(project_menu, "New Project…", "", self._new_project)
-        self._add_action(project_menu, "Project Settings…", "", self._open_project_panel)
+        self._add_action(project_menu, "Project Settings…", "Ctrl+Shift+P", self._open_project_panel)
         project_menu.addSeparator()
         self._add_action(project_menu, "Add Chat to Project…", "", self._add_to_project)
 
         tools_menu = mb.addMenu("Tools")
         self._add_action(tools_menu, "Agent…", "Ctrl+Shift+A", self._open_agent_tab)
+        self._add_action(tools_menu, "Agent Changes…", "", lambda: self._open_settings_tab("Agent Changes"))
         self._add_action(tools_menu, "Files & RAG…", "Ctrl+Shift+F", self._open_files_tab)
         self._add_action(tools_menu, "Memory Vault…", "Ctrl+Shift+M", self._open_memory_tab)
         self._add_action(tools_menu, "Sync Settings…", "", self._open_sync_tab)
@@ -380,7 +384,7 @@ class MainWindow(QMainWindow):
         )
         tools_menu.addAction(self._simple_mode_action)
         tools_menu.addSeparator()
-        self._add_action(tools_menu, "Batch Processor…", "Ctrl+Shift+P", self._open_batch_tab)
+        self._add_action(tools_menu, "Batch Processor…", "", self._open_batch_tab)
         self._add_action(tools_menu, "Scheduled Tasks…", "Ctrl+Shift+T", self._open_scheduler_tab)
         self._add_action(tools_menu, "Fine-tune Model (LoRA)…", "Ctrl+Shift+L", self._open_finetune_tab)
         tools_menu.addSeparator()
@@ -493,7 +497,7 @@ class MainWindow(QMainWindow):
         self._pending_settings_section = ""
         self.sidebar.new_chat_requested.connect(self._new_chat)
         self.sidebar.conversation_selected.connect(self._load_conversation)
-        self.sidebar.conversation_deleted.connect(self._delete_conversation)
+        self.sidebar.conversation_deleted.connect(self._confirm_delete)
         self.sidebar.settings_section_requested.connect(self._set_pending_settings_section)
         self.sidebar.settings_requested.connect(self._open_settings)
         self.sidebar.download_requested.connect(self._open_download)
@@ -531,9 +535,7 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._close_current_chat)
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._open_download)
-        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self._open_search)
         QShortcut(QKeySequence("Escape"), self).activated.connect(self._on_escape)
-        QShortcut(QKeySequence("Ctrl+Slash"), self).activated.connect(self._open_command_palette)
         # _screen_capture and _quick_bar created after _setup_shortcuts; use lambdas with hasattr guards
         QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(
             lambda: self._screen_capture.start() if hasattr(self, '_screen_capture') else None)
@@ -871,6 +873,18 @@ class MainWindow(QMainWindow):
         self.chat.set_conversation(conv)
         self.sidebar.refresh_branches(conv)
 
+    def _confirm_delete(self, conv_id: str):
+        title = self._all_convs.get(conv_id, {}).get("title", "this chat")
+        box = QMessageBox(QMessageBox.Question, "Delete chat?",
+                          f'"{title}" will be deleted from this computer. This cannot be undone.',
+                          QMessageBox.Cancel, self)
+        box.setTextFormat(Qt.PlainText)
+        delete = box.addButton("Delete", QMessageBox.DestructiveRole)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is delete:
+            self._delete_conversation(conv_id)
+
     def _delete_conversation(self, conv_id: str):
         self._sm.delete_conversation(conv_id)
         self._all_convs.pop(conv_id, None)
@@ -881,11 +895,11 @@ class MainWindow(QMainWindow):
 
     def _close_current_chat(self):
         if self._conv:
-            self._delete_conversation(self._conv["id"])
+            self._new_chat()
 
     def _on_escape(self):
         """Escape stops generation if running, otherwise clears the input."""
-        if self.chat._worker and self.chat._worker.isRunning():
+        if self.chat._turn:
             self.chat._stop()
         else:
             self.chat.input.clear()
@@ -1071,14 +1085,21 @@ class MainWindow(QMainWindow):
         self._open_settings_tab("Sync")
 
     def _open_compare(self):
-        paths = self._mm.available_models() if hasattr(self._mm, "available_models") else []
-        if not paths:
-            paths = [self._mm.current_model_path] if getattr(self._mm, "current_model_path", None) else []
-        if self._compare_window is None or not self._compare_window.isVisible():
-            self._compare_window = CompareWindow(self._mm, paths, self)
+        paths = self._scan_model_paths()
+        if self._compare_window is None:
+            self._compare_window = CompareWindow(self._mm, paths, self, settings_manager=self._sm)
+            self._compare_window.running_changed.connect(self._on_compare_running)
+        else:
+            self._compare_window.set_models(paths)
         self._compare_window.show()
         self._compare_window.raise_()
         self._compare_window.activateWindow()
+
+    def _on_compare_running(self, running: bool):
+        self.chat.setEnabled(not running)
+        self.status.showMessage(
+            "Comparing models. The chat is paused until your model is back." if running else "", 0)
+        self._update_status()
 
     def _toggle_sidebar_mode(self, checked: bool):
         self._sidebar_mode = checked
@@ -1382,26 +1403,36 @@ class MainWindow(QMainWindow):
 
     # ── Memory & sync ────────────────────────────────────────────────────────
 
-    def _on_conversation_finished(self, messages: list):
+    def _save_chat(self, conv: dict):
+        """Save one chat after every change. A deleted chat stays deleted."""
+        if conv.get("id") not in self._all_convs:
+            return
+        try:
+            self._sm.save_conversation(conv)
+        except OSError as e:
+            self.status.showMessage(f"This chat could not be saved to disk: {e}")
+
+    def _on_conversation_finished(self, messages: list, conv_id: str):
         """Run style learning + memory extraction + habit tracking after each generation."""
         self._style_learner.observe(messages)
-        self._extract_memories_async(messages)
+        question = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+        if isinstance(question, str) and should_extract(question):
+            self._extract_memories_async(messages, conv_id)
         self._habit_tracker.record_session(messages)
-        if self._conv:
-            self._index_conversation(self._conv)
+        if conv_id in self._all_convs:
+            self._index_conversation(self._all_convs[conv_id])
 
     def _on_sync_status(self, status: str):
         """Forward sync status to tray tooltip."""
         self._tray.set_status(f"Sync: {status}")
 
-    def _extract_memories_async(self, messages: list):
+    def _extract_memories_async(self, messages: list, conv_id: str):
         """Run memory extraction in a background QThread and queue for user approval."""
         from PySide6.QtCore import QThread
 
         mm = self._mm
         extractor = self._memory_extractor
         vault = self._memory_vault
-        conv_id = self._conv.get("id", "") if getattr(self, "_conv", None) else ""
 
         class _MemExtractWorker(QThread):
             done = Signal(int)
@@ -1791,5 +1822,7 @@ class MainWindow(QMainWindow):
                 QSystemTrayIcon.Information, 2000)
         else:
             self._save_current()
+            if self._compare_window:
+                self._compare_window.wait()
             self._mcpm.disconnect_all()
             super().closeEvent(event)

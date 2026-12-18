@@ -49,9 +49,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from backend.context_manager import ContextManager
-from backend.model_manager import InferenceWorker, THINKING_MODES, apply_thinking_mode
-from backend.persona_engine import extract_facts_prompt, inject_into_messages, parse_extracted_facts, should_extract
+from backend.context_manager import ContextManager, for_template
+from backend.model_manager import InferenceWorker, THINKING_MODES, apply_thinking_mode, split_thinking
+from backend.persona_engine import inject_into_messages
 from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
 from backend.win_notifications import send_toast, should_notify
 
@@ -622,6 +622,13 @@ class MessageBubble(QFrame):
         col.addWidget(self.img_label)
         col.addWidget(self.content)
 
+        self.note = QLabel()
+        self.note.setProperty("class", "muted")
+        self.note.setWordWrap(True)
+        self.note.setTextFormat(Qt.PlainText)
+        self.note.setVisible(False)
+        col.addWidget(self.note)
+
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 2, 0, 0)
         actions.setSpacing(4)
@@ -736,6 +743,17 @@ class MessageBubble(QFrame):
         self.think_container.setVisible(True)
         self.think_browser.setPlainText(text)
 
+    def set_sources(self, names: list[str]):
+        """Name the files that went into this reply."""
+        if names:
+            self.note.setText("Files read for this answer: " + ", ".join(names))
+            self.note.setVisible(True)
+
+    def mark_interrupted(self):
+        before = self.note.text()
+        self.note.setText((before + "\n" if before else "") + "This reply was cut off by an error. Use Retry to ask again.")
+        self.note.setVisible(True)
+
     def set_image(self, path: str):
         pix = QPixmap(path)
         if not pix.isNull():
@@ -776,18 +794,24 @@ class AutoTitleWorker(QThread):
                 {"role": "user", "content": "Title for this conversation (3-6 words, no punctuation):"}
             ]
             gen = {"max_tokens": 16, "temperature": 0.3, "top_p": 0.9, "top_k": 20, "repeat_penalty": 1.0}
-            result = self._mm.complete(prompt, gen)
-            title = result.strip().strip('"').strip("'").rstrip(".")[:60]
-            if title:
-                self.title_ready.emit(title)
+            prompt = apply_thinking_mode(for_template(prompt), "low", self._mm.model_name())
+            result = self._mm.complete_background(prompt, gen)
+            # A reasoning model can spend the whole limit thinking and never reach a title.
+            title = split_thinking(result)[0].strip('"').strip("'").rstrip(".")[:60]
         except Exception:
-            pass
+            title = ""
+        self.title_ready.emit(title or self._first_words())
+
+    def _first_words(self) -> str:
+        first = next((m["content"] for m in self._messages if m.get("role") == "user"), "")
+        return first[:50].strip().split("\n")[0] if isinstance(first, str) else ""
 
 
 class _PrepareTurnWorker(QThread):
     """Encodes image attachments, compresses context, and loads KV off the UI thread."""
 
-    ready = Signal(list, dict, list, str, bool)  # prompt_msgs, user_msg, base_history, user_text, compressed
+    ready = Signal(list, list, bool, list)  # prompt, history with the question, compressed, files read
+    notice = Signal(str)
 
     def __init__(
         self,
@@ -801,9 +825,11 @@ class _PrepareTurnWorker(QThread):
         pending_image: str | None,
         memory_vault=None,
         rag_engine=None,
+        user_msg: dict | None = None,
         parent=None,
     ):
         super().__init__(parent)
+        self._user_msg = user_msg
         self._mm = mm
         self._cm = cm
         self._sm = sm
@@ -816,9 +842,10 @@ class _PrepareTurnWorker(QThread):
         self._rag_engine = rag_engine
 
     def run(self):
-        user_msg: dict
         text = self._user_text
-        if self._pending_image:
+        if self._user_msg is not None:
+            user_msg = self._user_msg
+        elif self._pending_image:
             try:
                 p = Path(self._pending_image)
                 ext = p.suffix.lower().lstrip(".")
@@ -847,11 +874,13 @@ class _PrepareTurnWorker(QThread):
         prompt_msgs = list(base_history)
         compressed = False
         try:
-            if self._cm.should_compress(self._mm):
-                prompt_msgs = self._cm.compress(prompt_msgs, self._mm, self._sm.all())
-                compressed = True
-        except Exception:
-            pass
+            if self._cm.should_compress(self._mm, messages=prompt_msgs):
+                shorter = self._cm.compress(
+                    prompt_msgs, self._mm, self._sm.all(), key=(self._conv_id, self._branch))
+                compressed = len(shorter) < len(prompt_msgs)
+                prompt_msgs = shorter
+        except Exception as e:
+            self.notice.emit(f"Older messages could not be summarized: {e}")
 
         # Inject persona / memory / RAG transiently for prompt only (not persisted into history)
         persona = self._sm.get("persona.text", "")
@@ -884,18 +913,36 @@ class _PrepareTurnWorker(QThread):
                     else:
                         prompt_msgs = [{"role": "system", "content": ctx}] + prompt_msgs
 
+        sources: list[str] = []
         if self._rag_engine:
             try:
                 prompt_msgs = self._rag_engine.build_messages(text, prompt_msgs)
-            except Exception:
-                pass
+                found = getattr(self._rag_engine, "last_sources", [])
+                sources = list(found) if isinstance(found, list) else []
+            except Exception as e:
+                self.notice.emit(f"Your files could not be searched, so this answer does not use them: {e}")
 
         try:
             self._cm.load_kv(self._mm, self._conv_id, self._branch)
         except Exception:
             pass
 
-        self.ready.emit(prompt_msgs, user_msg, base_history, text, compressed)
+        self.ready.emit(for_template(prompt_msgs), base_history, compressed, sources)
+
+
+class _Turn:
+    """One reply in progress. It stays with its own chat and branch if the user moves away."""
+
+    def __init__(self, conv: dict, branch: str, question: str):
+        self.conv = conv
+        self.branch = branch
+        self.question = question
+        self.history: list = []
+        self.sources: list[str] = []
+        self.text: list[str] = []
+        self.think: list[str] = []
+        self.bubble: MessageBubble | None = None
+        self.stopped = False
 
 
 class _SaveKVWorker(QThread):
@@ -1052,7 +1099,8 @@ class ChatInput(QPlainTextEdit):
 class ChatWidget(QWidget):
     title_changed = Signal(str)
     generation_state_changed = Signal(bool)
-    conversation_finished = Signal(list)
+    conversation_finished = Signal(list, str)  # messages, chat id
+    conversation_changed = Signal(dict)  # this chat has something new to save
     tps_updated = Signal(float)
     artifact_ready = Signal(str, str)
     open_settings_requested = Signal()
@@ -1071,7 +1119,9 @@ class ChatWidget(QWidget):
         self._worker = None
         self._prepare_worker = None
         self._kv_workers: list[_SaveKVWorker] = []
-        self._current_bubble = None
+        self._turn: _Turn | None = None
+        self._stick_to_bottom = True
+        self._last_scroll = 0
         self._pending_image: str | None = None
         self._transcribe_worker = None
         self._recording = False
@@ -1079,7 +1129,6 @@ class ChatWidget(QWidget):
         self._memory_vault = None
         self._rag_engine = None
         self._tts = None
-        self._extract_turn_counter = 0
         self._gen_start: float = 0.0
         self._token_count: int = 0
         self._last_tps: float = 0.0
@@ -1242,6 +1291,7 @@ class ChatWidget(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setVisible(False)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._on_scrolled)
 
         self.messages_widget = QWidget()
         self.messages_layout = QVBoxLayout(self.messages_widget)
@@ -1474,15 +1524,41 @@ class ChatWidget(QWidget):
                 bubble.set_image_bytes(img_bytes)
             if role == "assistant" and msg.get("thinking"):
                 bubble.set_think_text(msg["thinking"])
+            if role == "assistant":
+                bubble.set_sources(msg.get("sources", []))
+                if msg.get("interrupted"):
+                    bubble.mark_interrupted()
             bubble.edit_requested.connect(self._on_edit_message)
             bubble.regenerate_requested.connect(self._on_regenerate)
             self._insert_bubble(bubble)
+        if self._turn and self._shows(self._turn):
+            self._show_turn(self._turn)
         self._update_title(conv.get("title", "New Chat"))
         self._update_branch_label(conv)
         self._update_ctx()
         self._scroll_to_bottom()
 
+    def _shows(self, turn: _Turn) -> bool:
+        return self._conv is turn.conv and turn.conv.get("current_branch", "main") == turn.branch
+
+    def _show_turn(self, turn: _Turn):
+        """Draw a reply that is still being written, with what it has so far."""
+        self._show_welcome(False)
+        if not turn.history:
+            question = MessageBubble("user")
+            question.set_full_text(turn.question)
+            self._insert_bubble(question)
+            return
+        turn.bubble = MessageBubble("assistant")
+        turn.bubble.regenerate_requested.connect(self._on_regenerate)
+        turn.bubble.set_sources(turn.sources)
+        turn.bubble.set_full_text("".join(turn.text))
+        turn.bubble.set_think_text("".join(turn.think))
+        self._insert_bubble(turn.bubble)
+
     def _clear_messages(self):
+        if self._turn:
+            self._turn.bubble = None
         while self.messages_layout.count() > 1:
             item = self.messages_layout.takeAt(0)
             if item.widget():
@@ -1501,7 +1577,24 @@ class ChatWidget(QWidget):
         anim.setEndValue(1.0)
         anim.start(QPropertyAnimation.DeleteWhenStopped)
 
+    def _on_scrolled(self, value: int):
+        """Follow the reply only while the user is at the bottom."""
+        if value >= self.scroll.verticalScrollBar().maximum() - 60:
+            self._stick_to_bottom = True
+        elif value < self._last_scroll:
+            self._stick_to_bottom = False
+            if hasattr(self, "_scroll_timer"):
+                self._scroll_timer.stop()
+            if hasattr(self, "_scroll_anim"):
+                self._scroll_anim.stop()
+        self._last_scroll = value
+
+    def _follow_reply(self):
+        if self._stick_to_bottom:
+            self._scroll_to_bottom()
+
     def _scroll_to_bottom(self):
+        self._stick_to_bottom = True
         if not hasattr(self, "_scroll_timer"):
             self._scroll_timer = QTimer(self)
             self._scroll_timer.setSingleShot(True)
@@ -1802,7 +1895,7 @@ class ChatWidget(QWidget):
             self._cm.set_branch_messages(self._conv, messages)
 
     def _on_edit_message(self, text: str, msg_index: int):
-        if not self._conv:
+        if not self._conv or self._reply_in_progress():
             return
         messages = self._cm.get_branch_messages(self._conv)
         if msg_index < 0 or msg_index >= len(messages):
@@ -1814,7 +1907,7 @@ class ChatWidget(QWidget):
         self.input.setFocus()
 
     def _on_regenerate(self, msg_index: int):
-        if not self._conv:
+        if not self._conv or self._reply_in_progress():
             return
         messages = self._cm.get_branch_messages(self._conv)
         if msg_index < 1 or msg_index >= len(messages):
@@ -1826,16 +1919,44 @@ class ChatWidget(QWidget):
 
     # ── Generation pipeline (async preparation + streaming) ──────────────────
 
-    def _start_inference(
-        self,
-        prompt_msgs: list,
-        save_history: list,
-        is_regen: bool,
-    ):
-        self._no_model_bar.setVisible(False)
+    def _begin_turn(self, history: list, question: str, image: str | None = None,
+                    user_msg: dict | None = None):
+        """Answer one question. Everything is stored in the chat it was asked in."""
+        branch = self._conv.get("current_branch", "main")
+        self._turn = _Turn(self._conv, branch, question)
+        self._mm.set_user_waiting(True)
+        self._set_generating(True)
+        self._prepare_worker = _PrepareTurnWorker(
+            self._mm, self._cm, self._sm, self._conv["id"], branch, history, question, image,
+            memory_vault=self._memory_vault, rag_engine=self._rag_engine,
+            user_msg=user_msg, parent=self,
+        )
+        self._prepare_worker.notice.connect(self._show_system_message)
+        self._prepare_worker.ready.connect(self._on_prepared)
+        self._prepare_worker.start()
+
+    def _on_prepared(self, prompt_msgs: list, history: list, compressed: bool, sources: list):
+        turn = self._turn
+        if turn is None:
+            return
+        turn.history, turn.sources = history, sources
+        # Stored before the model runs, so a crash or error cannot lose the question.
+        self._cm.set_branch_messages(turn.conv, history, turn.branch)
+        self.conversation_changed.emit(turn.conv)
+        if turn.stopped:
+            self._end_turn("", "")
+            return
+        if self._shows(turn):
+            self.compress_bar.setVisible(compressed)
+            self._show_turn(turn)
+        try:
+            self._start_inference(prompt_msgs)
+        except Exception as e:
+            self._on_error(str(e))
+
+    def _start_inference(self, prompt_msgs: list):
         mode = self.thinking_bar.current_mode()
-        model_name = self._mm.model_name()
-        final_messages = apply_thinking_mode(prompt_msgs, mode, model_name)
+        final_messages = apply_thinking_mode(prompt_msgs, mode, self._mm.model_name())
         cfg = THINKING_MODES.get(mode, THINKING_MODES["high"])
         s = self._sm.all().get("model", {})
         gen = {
@@ -1845,79 +1966,83 @@ class ChatWidget(QWidget):
             "top_k": s.get("top_k", 40),
             "repeat_penalty": s.get("repeat_penalty", 1.1),
         }
-        self._current_bubble = MessageBubble("assistant")
-        self._insert_bubble(self._current_bubble)
-        self._set_generating(True)
-        self._show_welcome(False)
-        self._gen_start = time.monotonic()
+        self._gen_start = 0.0
         self._token_count = 0
-
         self._worker = InferenceWorker(self._mm, final_messages, gen)
         self._worker.token_received.connect(self._on_token)
         self._worker.think_token_received.connect(self._on_think_token)
-        if is_regen:
-            self._worker.finished.connect(
-                lambda full: self._on_regen_finished(full, save_history)
-            )
-        else:
-            self._worker.finished.connect(
-                lambda full: self._on_finished(full, save_history)
-            )
+        self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
     def _resend_last(self, messages: list):
-        if not messages or not self._mm.is_loaded():
-            if not self._mm.is_loaded():
-                self._no_model_bar.setVisible(True)
+        """Ask the last question in *messages* again, with its image if it had one."""
+        if not messages or messages[-1].get("role") != "user":
             return
-        last_user_txt = ""
-        for m in reversed(messages):
-            if m.get("role") == "user":
-                last_user_txt, _ = self._extract_display_and_image(m.get("content", ""))
-                break
+        if not self._mm.is_loaded():
+            self._no_model_bar.setVisible(True)
+            return
+        question, _ = self._extract_display_and_image(messages[-1].get("content", ""))
+        self._begin_turn(messages[:-1], question, user_msg=messages[-1])
 
-        conv_id = self._conv["id"]
-        branch = self._conv.get("current_branch", "main")
-        self._set_generating(True)
-        self._prepare_worker = _PrepareTurnWorker(
-            self._mm,
-            self._cm,
-            self._sm,
-            conv_id,
-            branch,
-            messages[:-1] if messages[-1].get("role") == "user" else messages,
-            last_user_txt,
-            None,
-            memory_vault=self._memory_vault,
-            rag_engine=self._rag_engine,
-            parent=self,
-        )
-        # Preserve original trailing history cleanly in case messages didn't end with plain text
-        base_hist = list(messages)
-
-        def _ready(prompt_msgs, _u, _h, _txt, compressed):
-            if compressed:
-                self.compress_bar.setVisible(True)
-            self._start_inference(prompt_msgs, base_hist, is_regen=True)
-
-        self._prepare_worker.ready.connect(_ready)
-        self._prepare_worker.start()
-
-    def _on_regen_finished(self, full_text: str, prev_messages: list):
-        if self._current_bubble:
-            self._current_bubble.flush_render()
+    def _end_turn(self, answer: str, reasoning: str, error: str = "") -> list:
+        """Store what the model wrote, even a partial reply, and free the composer."""
+        turn, self._turn = self._turn, None
+        self._mm.set_user_waiting(False)
         self._set_generating(False)
-        if not self._conv:
-            return
-        assistant_msg = {"role": "assistant", "content": full_text}
-        if self._current_bubble and self._current_bubble._think_text:
-            assistant_msg["thinking"] = self._current_bubble._think_text
-        new_messages = list(prev_messages) + [assistant_msg]
-        self._cm.set_branch_messages(self._conv, new_messages)
-        self._save_kv_async()
-        self._update_ctx()
-        self._scroll_to_bottom()
+        messages = list(turn.history)
+        if answer or reasoning:
+            reply = {"role": "assistant", "content": answer}
+            if reasoning:
+                reply["thinking"] = reasoning
+            if turn.sources:
+                reply["sources"] = turn.sources
+            if error:
+                reply["interrupted"] = True
+            messages.append(reply)
+            self._cm.set_branch_messages(turn.conv, messages, turn.branch)
+            self.conversation_changed.emit(turn.conv)
+            if turn.bubble:
+                turn.bubble.msg_index = len(messages) - 1
+                turn.bubble.flush_render()
+                turn.bubble.set_full_text(answer)
+                turn.bubble.set_think_text(reasoning)
+                if error:
+                    turn.bubble.mark_interrupted()
+        elif turn.bubble:
+            self.messages_layout.removeWidget(turn.bubble)
+            turn.bubble.deleteLater()
+        if self._shows(turn):
+            if error:
+                self._show_system_message(f"Error: {error}")
+            if not (answer or reasoning):
+                self._show_retry(messages)
+            self._update_ctx()
+            self._follow_reply()
+        return messages
+
+    def _show_retry(self, messages: list):
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(12, 4, 12, 4)
+        label = QLabel("No reply was written. Your message is saved.")
+        label.setProperty("class", "muted")
+        button = QPushButton("Retry")
+        button.setProperty("class", "chip")
+        button.setAccessibleName("Ask the last question again")
+
+        def retry():
+            if self._reply_in_progress():
+                return
+            row.setVisible(False)
+            row.deleteLater()
+            self._resend_last(messages)
+
+        button.clicked.connect(retry)
+        line.addWidget(label)
+        line.addWidget(button)
+        line.addStretch()
+        self.messages_layout.insertWidget(self.messages_layout.count() - 1, row)
 
     def _handle_slash_command(self, text: str) -> bool:
         """Handle inline composer slash commands; returns True if consumed."""
@@ -1958,8 +2083,14 @@ class ChatWidget(QWidget):
             return False
         return False
 
+    def _reply_in_progress(self) -> bool:
+        if self._turn is None:
+            return False
+        self._show_system_message("Wait for the current reply to finish, or press Stop.")
+        return True
+
     def _send(self):
-        if not self._conv:
+        if not self._conv or self._reply_in_progress():
             return
         text = self.input.toPlainText().strip()
         if not text and not self._pending_image:
@@ -1990,165 +2121,104 @@ class ChatWidget(QWidget):
         self._scroll_to_bottom()
         self._clear_image()
 
-        conv_id = self._conv["id"]
-        branch = self._conv.get("current_branch", "main")
-        self._set_generating(True)
-        self._prepare_worker = _PrepareTurnWorker(
-            self._mm,
-            self._cm,
-            self._sm,
-            conv_id,
-            branch,
-            messages,
-            text,
-            img_path,
-            memory_vault=self._memory_vault,
-            rag_engine=self._rag_engine,
-            parent=self,
-        )
+        self._begin_turn(messages, text, img_path)
 
-        def _ready(prompt_msgs, _user_msg, base_history, _txt, compressed):
-            if compressed:
-                self.compress_bar.setVisible(True)
-            self._start_inference(prompt_msgs, base_history, is_regen=False)
-
-        self._prepare_worker.ready.connect(_ready)
-        self._prepare_worker.start()
-
-    def _save_kv_async(self):
-        if not (self._conv and self._mm.is_loaded()):
+    def _save_kv_async(self, conv: dict | None = None, branch: str = "", then=None):
+        """Save the model's state for a chat, then call *then* on the UI thread."""
+        conv = conv or self._conv
+        if not (conv and self._mm.is_loaded()):
+            if then:
+                then()
             return
-        w = _SaveKVWorker(
-            self._cm,
-            self._mm,
-            self._conv["id"],
-            self._conv.get("current_branch", "main"),
-            parent=self,
-        )
+        w = _SaveKVWorker(self._cm, self._mm, conv["id"],
+                          branch or conv.get("current_branch", "main"), parent=self)
         self._kv_workers.append(w)
-        w.finished.connect(lambda: self._kv_workers.remove(w) if w in self._kv_workers else None)
+
+        def done():
+            if w in self._kv_workers:
+                self._kv_workers.remove(w)
+            if then:
+                then()
+
+        w.finished.connect(done, Qt.QueuedConnection)
         w.start()
 
     def _on_token(self, tok: str):
+        if self._turn is None:
+            return
+        self._count_token()
+        self._turn.text.append(tok)
+        if self._turn.bubble:
+            self._turn.bubble.append_text(tok)
+            self._follow_reply()
+
+    def _count_token(self):
+        # Timed from the first token: reading the prompt is not writing speed.
+        if not self._gen_start:
+            self._gen_start = time.monotonic()
         self._token_count += 1
-        if self._current_bubble:
-            self._current_bubble.append_text(tok)
-        self._scroll_to_bottom()
 
     def _on_think_token(self, tok: str):
-        if self._current_bubble:
-            self._current_bubble.append_think(tok)
+        if self._turn is None:
+            return
+        self._count_token()
+        self._turn.think.append(tok)
+        if self._turn.bubble:
+            self._turn.bubble.append_think(tok)
 
-    def _on_finished(self, full_text: str, clean_history: list):
-        if self._current_bubble:
-            self._current_bubble.flush_render()
-        elapsed = time.monotonic() - self._gen_start
+    def _on_finished(self, full_text: str):
+        turn = self._turn
+        if turn is None:
+            return
+        elapsed = time.monotonic() - self._gen_start if self._gen_start else 0.0
         if elapsed > 0.5 and self._token_count > 5:
-            self._last_tps = self._token_count / elapsed
+            self._last_tps = (self._token_count - 1) / elapsed
             self.tps_updated.emit(self._last_tps)
             if self._last_tps < 3.0:
                 self._slow_bar.setVisible(True)
-        self._set_generating(False)
-        if not self._conv:
+
+        answer, reasoning = split_thinking(full_text)
+        shown = self._shows(turn)
+        messages = self._end_turn(answer, reasoning)
+        if not (answer or reasoning):
             return
-
-        assistant_msg = {"role": "assistant", "content": full_text}
-        if self._current_bubble and self._current_bubble._think_text:
-            assistant_msg["thinking"] = self._current_bubble._think_text
-
-        new_messages = list(clean_history) + [assistant_msg]
-        self._cm.set_branch_messages(self._conv, new_messages)
-        self._save_kv_async()
-
-        is_first = sum(1 for m in new_messages if m.get("role") == "user") == 1
-        if is_first and self._conv.get("title", "New Chat") == "New Chat":
-            if self._mm.is_loaded():
-                self._title_worker = AutoTitleWorker(self._mm, new_messages, parent=self)
-
-                def _apply_title(t):
-                    self._conv["title"] = t
-                    self._update_title(t)
-                    self.title_changed.emit(t)
-
-                self._title_worker.title_ready.connect(_apply_title)
-                self._title_worker.start()
-            else:
-                first_user = next(
-                    (
-                        m["content"] if isinstance(m["content"], str) else ""
-                        for m in new_messages
-                        if m.get("role") == "user"
-                    ),
-                    "",
-                )
-                title = first_user[:50].strip().split("\n")[0]
-                if title:
-                    self._conv["title"] = title
-                    self._update_title(title)
-                    self.title_changed.emit(title)
-
-        self._update_ctx()
-        self._scroll_to_bottom()
-
+        if shown:
+            from ui.canvas_panel import extract_artifacts
+            artifacts = extract_artifacts(answer)
+            if artifacts:
+                self.artifact_ready.emit(artifacts[0]["type"], artifacts[0]["content"])
         if should_notify():
-            send_toast("MiniKeep.ai", full_text[:80].replace("\n", " "))
+            send_toast("MiniKeep.ai", answer[:80].replace("\n", " "))
 
-        if self._memory_vault and self._mm.is_loaded():
-            self._extract_turn_counter += 1
-            last_u = clean_history[-1] if clean_history else {}
-            user_text = last_u.get("content", "") if isinstance(last_u.get("content"), str) else ""
-            if self._extract_turn_counter % 5 == 0 and should_extract(user_text + " " + full_text):
-                self._run_memory_extraction(new_messages)
+        # The state is saved first: a title or memory request replaces it in the model.
+        self._save_kv_async(turn.conv, turn.branch, then=lambda: self._after_reply(turn.conv, messages))
 
-        from ui.canvas_panel import extract_artifacts
-        artifacts = extract_artifacts(full_text)
-        if artifacts:
-            a = artifacts[0]
-            self.artifact_ready.emit(a["type"], a["content"])
+    def _after_reply(self, conv: dict, messages: list):
+        is_first = sum(1 for m in messages if m.get("role") == "user") == 1
+        if is_first and conv.get("title", "New Chat") == "New Chat":
+            self._title_worker = AutoTitleWorker(self._mm, messages, parent=self)
+            self._title_worker.title_ready.connect(lambda title: self._apply_title(conv, title))
+            self._title_worker.start()
+        self.conversation_finished.emit(messages, conv.get("id", ""))
 
-        self.conversation_finished.emit(new_messages)
-
-    def _run_memory_extraction(self, messages: list):
-        prompt = extract_facts_prompt(messages)
-        if not prompt:
+    def _apply_title(self, conv: dict, title: str):
+        if not title or conv.get("title", "New Chat") != "New Chat":
             return
-        vault = self._memory_vault
-        mm = self._mm
-        conv_id = self._conv.get("id", "") if self._conv else ""
-
-        class _ExtractWorker(QThread):
-            done = Signal(int)
-
-            def run(self_):
-                try:
-                    output = mm.complete(
-                        [{"role": "user", "content": prompt}],
-                        {"max_tokens": 200, "temperature": 0.2},
-                    )
-                    for fact in parse_extracted_facts(output):
-                        if hasattr(vault, "add_pending"):
-                            vault.add_pending("facts", fact, conv_id)
-                        else:
-                            vault.remember("facts", fact)
-                    if hasattr(vault, "pending_count"):
-                        self_.done.emit(vault.pending_count())
-                except Exception:
-                    pass
-
-        prev = getattr(self, "_extract_worker", None)
-        if prev is not None and prev.isRunning():
-            return
-        self._extract_worker = _ExtractWorker(self)
-        self._extract_worker.done.connect(self.memories_pending.emit)
-        self._extract_worker.start()
+        conv["title"] = title
+        if self._conv is conv:
+            self._update_title(title)
+        self.conversation_changed.emit(conv)
+        self.title_changed.emit(title)
 
     def _on_error(self, msg: str):
-        if self._current_bubble:
-            self._current_bubble.flush_render()
-        self._set_generating(False)
-        self._show_system_message(f"Error: {msg}")
+        if self._turn is None:
+            return
+        answer, reasoning = "".join(self._turn.text).strip(), "".join(self._turn.think).strip()
+        self._end_turn(answer, reasoning, error=msg)
 
     def _stop(self):
+        if self._turn:
+            self._turn.stopped = True
         if self._worker:
             self._worker.stop()
 

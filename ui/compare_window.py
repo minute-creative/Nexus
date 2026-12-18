@@ -1,108 +1,168 @@
+"""Compare two models on one question, one model at a time."""
 from __future__ import annotations
 
+import time
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
-    QWidget, QHBoxLayout, QVBoxLayout, QSplitter,
-    QTextEdit, QLineEdit, QPushButton, QLabel, QComboBox,
-    QScrollArea, QFrame, QMainWindow
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtGui import QFont
+
+from backend.auto_tuner import auto_tune
+from backend.hardware_detector import detect_system
+
+_UPDATE_SECONDS = 0.05
 
 
-class _PaneWorker(QThread):
-    token = Signal(str)
-    finished = Signal()
+class CompareWorker(QThread):
+    """Loads each model in turn, answers, then puts the chat's own model back.
 
-    def __init__(self, mm, model_path: str, messages: list[dict], parent=None):
+    Two models rarely fit in memory together, so they never run side by side.
+    """
+
+    status = Signal(int, str)
+    text = Signal(int, str)
+
+    def __init__(self, model_manager, paths: list[str], messages: list[dict], gen: dict, parent=None):
         super().__init__(parent)
-        self._mm = mm
-        self._model_path = model_path
+        self._mm = model_manager
+        self._paths = paths
         self._messages = messages
+        self._gen = gen
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
 
     def run(self):
+        chat_model = dict(self._mm.last_load) if self._mm.is_loaded() else {}
         try:
-            result = self._mm.complete(self._messages, model_path=self._model_path)
-            for char in result:
-                self.token.emit(char)
+            hardware = detect_system()
+            for pane, path in enumerate(self._paths):
+                if self._stop:
+                    self.status.emit(pane, "Stopped")
+                    continue
+                try:
+                    self._answer(pane, path, hardware)
+                except Exception as e:
+                    self.status.emit(pane, f"Failed: {e}")
+        finally:
+            self._restore(chat_model)
+
+    def _answer(self, pane: int, path: str, hardware):
+        self.status.emit(pane, "Loading...")
+        tuned = auto_tune(hardware, model_name=Path(path).stem, model_path=path)
+        self._mm.load(
+            path, n_ctx=tuned.n_ctx, n_threads=tuned.n_threads,
+            n_threads_batch=tuned.n_threads_batch, n_batch=tuned.n_batch,
+            n_gpu_layers=tuned.n_gpu_layers, flash_attn=tuned.flash_attn,
+            type_k=tuned.type_k, type_v=tuned.type_v,
+        )
+        self.status.emit(pane, "Reading the question...")
+        asked = time.monotonic()
+        first = None
+        count = 0
+        held: list[str] = []
+        sent = asked
+        for chunk in self._mm.stream(self._messages, self._gen):
+            now = time.monotonic()
+            if first is None:
+                first = now
+                self.status.emit(pane, "Writing...")
+            count += 1
+            held.append(chunk)
+            if now - sent >= _UPDATE_SECONDS:
+                self.text.emit(pane, "".join(held))
+                held, sent = [], now
+            if self._stop:
+                break
+        if held:
+            self.text.emit(pane, "".join(held))
+        if first is None:
+            self.status.emit(pane, "The model returned no text")
+            return
+        writing = time.monotonic() - first
+        speed = f", {(count - 1) / writing:.1f} tokens/s" if count > 5 and writing > 0 else ""
+        state = "Stopped" if self._stop else "Done"
+        self.status.emit(pane, f"{state}: first word after {first - asked:.1f} s{speed}")
+
+    def _restore(self, chat_model: dict):
+        try:
+            if chat_model:
+                self._mm.load(**chat_model)
+            else:
+                self._mm.unload()
         except Exception as e:
-            self.token.emit(f"\n\n[Error: {e}]")
-        self.finished.emit()
+            self.status.emit(len(self._paths) - 1, f"Could not reload the chat model: {e}")
 
 
 class _ModelPane(QWidget):
-    def __init__(self, model_manager, parent=None):
+    def __init__(self, title: str, parent=None):
         super().__init__(parent)
-        self._mm = model_manager
-        self._worker: _PaneWorker | None = None
-        self._messages: list[dict] = []
-        self._setup_ui()
-
-    def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-
         header = QHBoxLayout()
-        self._model_combo = QComboBox()
-        self._model_combo.setMinimumWidth(180)
-        self._status_label = QLabel("Ready")
-        self._status_label.setProperty("class", "muted")
-        header.addWidget(QLabel("Model:"))
-        header.addWidget(self._model_combo)
-        header.addStretch()
-        header.addWidget(self._status_label)
+        header.addWidget(QLabel(title))
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(180)
+        self.combo.setAccessibleName(title)
+        header.addWidget(self.combo, 1)
         layout.addLayout(header)
+        self.status = QLabel("Ready")
+        self.status.setProperty("class", "muted")
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.output = QPlainTextEdit()
+        self.output.setReadOnly(True)
+        self.output.setAccessibleName(f"{title} answer")
+        layout.addWidget(self.output)
 
-        self._output = QTextEdit()
-        self._output.setReadOnly(True)
-        self._output.setFont(QFont("Consolas", 11))
-        self._output.setProperty("class", "mono")
-        layout.addWidget(self._output)
-
-    def populate_models(self, paths: list[str]):
-        self._model_combo.clear()
+    def set_models(self, paths: list[str], default: int):
+        chosen = self.combo.currentData()
+        self.combo.clear()
         for p in paths:
-            name = p.split("/")[-1].split("\\")[-1]
-            self._model_combo.addItem(name, p)
+            self.combo.addItem(Path(p).stem, str(p))
+        index = self.combo.findData(chosen) if chosen else -1
+        self.combo.setCurrentIndex(index if index >= 0 else min(default, len(paths) - 1))
 
-    def run_query(self, messages: list[dict]):
-        if self._worker and self._worker.isRunning():
-            return
-        self._messages = messages
-        model_path = self._model_combo.currentData()
-        if not model_path:
-            self._output.setPlainText("[No model selected]")
-            return
-        self._output.clear()
-        self._status_label.setText("Generating…")
-        self._worker = _PaneWorker(self._mm, model_path, messages, self)
-        self._worker.token.connect(self._on_token)
-        self._worker.finished.connect(self._on_finished)
-        self._worker.start()
-
-    def _on_token(self, tok: str):
-        cursor = self._output.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-        cursor.insertText(tok)
-        self._output.setTextCursor(cursor)
-        self._output.ensureCursorVisible()
-
-    def _on_finished(self):
-        self._status_label.setText("Done")
-
-    def clear(self):
-        self._output.clear()
-        self._status_label.setText("Ready")
+    def append(self, text: str):
+        bar = self.output.verticalScrollBar()
+        follow = bar.value() >= bar.maximum() - 4
+        cursor = QTextCursor(self.output.document())
+        cursor.movePosition(QTextCursor.End)
+        cursor.insertText(text)
+        if follow:
+            bar.setValue(bar.maximum())
 
 
 class CompareWindow(QMainWindow):
-    def __init__(self, model_manager, available_model_paths: list[str], parent=None):
+    # True while the models are swapped, so the chat can wait.
+    running_changed = Signal(bool)
+
+    def __init__(self, model_manager, available_model_paths: list[str], parent=None,
+                 settings_manager=None):
         super().__init__(parent)
-        self.setWindowTitle("Compare Models — MiniKeep.ai")
+        self.setWindowTitle("Compare Models - MiniKeep.ai")
         self.resize(1100, 680)
         self._mm = model_manager
-        self._paths = available_model_paths
+        self._sm = settings_manager
+        self._worker: CompareWorker | None = None
+        self._paths: list[str] = []
         self._setup_ui()
+        self.set_models(available_model_paths)
 
     def _setup_ui(self):
         central = QWidget()
@@ -111,47 +171,99 @@ class CompareWindow(QMainWindow):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        title = QLabel("Model Comparison - same prompt, two models side by side")
+        title = QLabel("Ask two models the same question")
         title.setProperty("class", "subheading")
         root.addWidget(title)
+        self._hint = QLabel()
+        self._hint.setProperty("class", "muted")
+        self._hint.setWordWrap(True)
+        root.addWidget(self._hint)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        self._pane_a = _ModelPane(self._mm)
-        self._pane_b = _ModelPane(self._mm)
-        splitter.addWidget(self._pane_a)
-        splitter.addWidget(self._pane_b)
-        splitter.setSizes([500, 500])
+        self._panes = [_ModelPane("Model A"), _ModelPane("Model B")]
+        for pane in self._panes:
+            splitter.addWidget(pane)
         root.addWidget(splitter, 1)
 
-        for pane in (self._pane_a, self._pane_b):
-            pane.populate_models(self._paths)
-
-        # input bar
         bar = QHBoxLayout()
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a prompt and press Enter or click Send…")
+        self._input.setPlaceholderText("Type a question for both models")
         self._input.setMinimumHeight(36)
         self._input.returnPressed.connect(self._send)
-        self._send_btn = QPushButton("Send")
+        self._send_btn = QPushButton("Compare")
+        self._send_btn.setProperty("class", "primary")
         self._send_btn.setFixedHeight(36)
         self._send_btn.clicked.connect(self._send)
-        self._clear_btn = QPushButton("Clear")
-        self._clear_btn.setFixedHeight(36)
-        self._clear_btn.clicked.connect(self._clear)
+        self._stop_btn = QPushButton("Stop")
+        self._stop_btn.setProperty("class", "danger")
+        self._stop_btn.setFixedHeight(36)
+        self._stop_btn.setVisible(False)
+        self._stop_btn.clicked.connect(self.stop)
         bar.addWidget(self._input)
         bar.addWidget(self._send_btn)
-        bar.addWidget(self._clear_btn)
+        bar.addWidget(self._stop_btn)
         root.addLayout(bar)
 
-    def _send(self):
-        text = self._input.text().strip()
-        if not text:
+    def set_models(self, paths: list[str]):
+        if self.is_running():
             return
-        messages = [{"role": "user", "content": text}]
-        self._pane_a.run_query(messages)
-        self._pane_b.run_query(messages)
+        self._paths = [str(p) for p in paths]
+        for i, pane in enumerate(self._panes):
+            pane.set_models(self._paths, default=i)
+        enough = len(self._paths) >= 2
+        self._send_btn.setEnabled(enough)
+        self._hint.setText(
+            "The models answer one after the other. Your chat model is put back at the end."
+            if enough else "You need two downloaded models to compare. Download another one first.")
 
-    def _clear(self):
-        self._input.clear()
-        self._pane_a.clear()
-        self._pane_b.clear()
+    def is_running(self) -> bool:
+        return self._worker is not None
+
+    def _send(self):
+        question = self._input.text().strip()
+        if not question or self.is_running() or not self._send_btn.isEnabled():
+            return
+        if self._mm.is_busy():
+            self._hint.setText("The chat is still using the model. Try again when it has finished.")
+            return
+        for pane in self._panes:
+            pane.output.clear()
+            pane.status.setText("Waiting")
+        s = self._sm.get("model", {}) if self._sm else {}
+        gen = {k: s[k] for k in ("max_tokens", "temperature", "top_p", "top_k", "repeat_penalty") if k in s}
+        self._worker = CompareWorker(
+            self._mm, [p.combo.currentData() for p in self._panes],
+            [{"role": "user", "content": question}], gen, self)
+        self._worker.status.connect(lambda i, text: self._panes[i].status.setText(text))
+        self._worker.text.connect(lambda i, text: self._panes[i].append(text))
+        self._worker.finished.connect(self._on_done)
+        self._set_running(True)
+        self._worker.start()
+
+    def stop(self):
+        if self._worker:
+            self._worker.stop()
+            self._stop_btn.setEnabled(False)
+
+    def wait(self, ms: int = 30_000):
+        """Stop and wait, for when the app closes."""
+        if self._worker:
+            self._worker.stop()
+            self._worker.wait(ms)
+
+    def _on_done(self):
+        self._worker = None
+        self._set_running(False)
+
+    def _set_running(self, running: bool):
+        self._send_btn.setVisible(not running)
+        self._stop_btn.setVisible(running)
+        self._stop_btn.setEnabled(True)
+        self._input.setEnabled(not running)
+        for pane in self._panes:
+            pane.combo.setEnabled(not running)
+        self.running_changed.emit(running)
+
+    def closeEvent(self, event):
+        self.stop()
+        super().closeEvent(event)

@@ -27,7 +27,7 @@ DEFAULT_SETTINGS = {
         "max_tokens": 2048,
     },
     "api_server": {
-        "enabled": True,
+        "enabled": False,
         "port": 1234,
         "api_key": "",
     },

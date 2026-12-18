@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from config.settings_manager import MCP_PRESETS
+from ui.changelog_panel import ChangelogPanel, FoldersPanel
 from ui.theme import ACCENT_PRESETS as THEME_PRESETS
 
 
@@ -571,6 +572,7 @@ class SettingsDialog(QDialog):
                 n_threads=self.threads_spin.value(),
                 n_gpu_layers=self.gpu_spin.value(),
                 n_batch=self._sm_int("model.n_batch", 512),
+                n_threads_batch=self._sm_int("model.n_threads_batch", 0),
                 use_mmap=use_mmap,
                 use_mlock=use_mlock,
                 flash_attn=self._sm_bool("model.flash_attn", False),
@@ -632,7 +634,7 @@ class SettingsDialog(QDialog):
         fl = QFormLayout(grp)
 
         self.api_enabled = QCheckBox("Enable OpenAI-compatible API")
-        self.api_enabled.setChecked(self._sm_bool("api_server.enabled", True))
+        self.api_enabled.setChecked(self._sm_bool("api_server.enabled", False))
         fl.addRow(self.api_enabled)
 
         self.api_port = QSpinBox()
@@ -1597,6 +1599,12 @@ class SettingsDialog(QDialog):
             lyt = QVBoxLayout(w)
             lyt.addWidget(QLabel("Agent not available - load a model first."))
         self.tabs.addTab(w, "Agent")
+
+        changes = QWidget()
+        layout = QVBoxLayout(changes)
+        layout.addWidget(ChangelogPanel(), 1)
+        layout.addWidget(FoldersPanel(self._sm))
+        self.tabs.addTab(changes, "Agent Changes")
 
     def _build_persona_tab(self):
         pw = QWidget()

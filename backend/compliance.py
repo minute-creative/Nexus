@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-OUTBOUND_FEATURES = ["web_page_reader", "cloud_sync"]
+OUTBOUND_FEATURES = ["web_page_reader", "cloud_sync", "web_search"]
 
 OUTBOUND_REASONS = {
     "web_page_reader": "Outbound HTTP/browser fetches to external URLs are disabled.",
+    "web_search": "The agent's web search tool is disabled.",
     "cloud_sync": "Automatic vault synchronization to Git or cloud folders is disabled.",
 }
 

@@ -47,6 +47,11 @@ def _always_blocked() -> list[Path]:
     return [_resolve(p) for p in blocked]
 
 
+def is_protected(path: str | Path) -> bool:
+    target = _resolve(path)
+    return any(target.is_relative_to(b) for b in _always_blocked())
+
+
 def get_folders(settings_manager=None) -> list[dict]:
     sm = settings_manager or _settings
     raw = sm.get(SETTING_KEY, None) if sm is not None else None
@@ -68,7 +73,7 @@ def access_for(path: str | Path) -> str:
     if _settings is None:
         return EDIT
     target = _resolve(path)
-    if any(target.is_relative_to(b) for b in _always_blocked()):
+    if is_protected(target):
         return BLOCKED
     best: tuple[int, str] | None = None
     for rule in get_folders():
@@ -90,4 +95,4 @@ def can_edit(path: str | Path) -> bool:
 
 def denied_message(path: str | Path, action: str) -> str:
     return (f"Not allowed to {action} {path}. The user can allow this folder in "
-            "Settings > Agent > Folders MiniKeep can use.")
+            "Settings > Agent Changes > Folders MiniKeep can use.")

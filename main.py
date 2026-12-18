@@ -41,10 +41,9 @@ def main():
     app.setStyleSheet(app_stylesheet(theme_mode, accent, font_size))
 
     # API server
-    if settings.get("api_server.enabled", True):
-        port = settings.get("api_server.port", 1234)
-        api_server.init(model_manager, settings)
-        api_server.run_in_thread(port)
+    api_server.init(model_manager, settings)
+    if settings.get("api_server.enabled", False):
+        api_server.run_in_thread(settings.get("api_server.port", 1234))
 
     # Clean up after update
     from backend.auto_updater import cleanup_old_exe

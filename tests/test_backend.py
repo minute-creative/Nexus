@@ -453,10 +453,10 @@ class TestThinkingMode:
         assert result[0]["role"] == "system"
         assert "think" in result[0]["content"].lower()
 
-    def test_strip_think_tags(self):
-        from backend.model_manager import strip_think_tags
+    def test_split_thinking(self):
+        from backend.model_manager import split_thinking
         text = "Before <think>reasoning here</think> After"
-        thinking, answer = strip_think_tags(text)
+        answer, thinking = split_thinking(text)
         assert "reasoning here" in thinking
         assert "After" in answer
         assert "<think>" not in answer
@@ -947,7 +947,7 @@ class TestMemoryExtractor:
         from backend.memory_extractor import MemoryExtractor
         mm = MagicMock()
         mm.is_loaded.return_value = True
-        mm.complete.return_value = '[{"category": "preferences", "fact": "Prefers Python"}]'
+        mm.complete_background.return_value = '[{"category": "preferences", "fact": "Prefers Python"}]'
         msgs = [{"role": "user", "content": "I prefer Python"}]
         result = MemoryExtractor().extract(msgs, mm)
         assert len(result) == 1
@@ -957,7 +957,7 @@ class TestMemoryExtractor:
         from backend.memory_extractor import MemoryExtractor
         mm = MagicMock()
         mm.is_loaded.return_value = True
-        mm.complete.return_value = "Not JSON at all"
+        mm.complete_background.return_value = "Not JSON at all"
         msgs = [{"role": "user", "content": "hi"}]
         result = MemoryExtractor().extract(msgs, mm)
         assert result == []
@@ -1921,18 +1921,6 @@ class TestPersonaEngine:
         result = inject_into_messages(messages, vault, "dark mode")
         assert result[0]["role"] == "system"
         assert "You are helpful." in result[0]["content"]
-
-    def test_extract_facts_prompt_short_convo(self):
-        from backend.persona_engine import extract_facts_prompt
-        messages = [{"role": "user", "content": "hi"}]
-        assert extract_facts_prompt(messages) == ""
-
-    def test_parse_extracted_facts(self):
-        from backend.persona_engine import parse_extracted_facts
-        output = "- User prefers Python\n- User works at a startup\n- None"
-        facts = parse_extracted_facts(output)
-        assert len(facts) == 2
-        assert any("Python" in f for f in facts)
 
     def test_should_extract_true(self):
         from backend.persona_engine import should_extract

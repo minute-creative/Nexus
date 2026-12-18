@@ -61,19 +61,19 @@ class DocumentIndexer:
                     skipped += 1
                     continue
                 chunks = chunk_text(text)
-                # Remove old chunks if re-indexing
-                if doc_id in self._meta:
-                    self._store.remove_document(doc_id)
+                rows = []
                 for idx, chunk in enumerate(chunks):
                     vec = embed(chunk)
                     if vec:
-                        self._store.add(doc_id, idx, vec, {
+                        rows.append((idx, vec, {
                             "file_path": str(f),
                             "file_name": f.name,
                             "chunk_text": chunk[:500],
                             "chunk_index": idx,
                             "total_chunks": len(chunks),
-                        })
+                        }))
+                # One step: a failure above leaves the earlier version searchable.
+                self._store.add_many(doc_id, rows, replace=True)
                 self._meta[doc_id] = {
                     "hash": current_hash,
                     "file_path": str(f),
