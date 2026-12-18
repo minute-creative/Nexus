@@ -283,7 +283,8 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     if result.n_gpu_layers >= block_count:
         # One more than the block count also moves the output layer to the GPU.
         result.n_gpu_layers = block_count + 1
-        # Every weight is copied to the GPU, so a mapped file would be held twice.
+    if result.n_gpu_layers > block_count or (result.shared_gpu and result.n_gpu_layers > 0):
+        # The GPU gets its own copy of the weights, so a mapped file would be held twice.
         result.use_mmap = False
 
     # Always use flash attention when offloading to GPU — saves ~20% VRAM on activations

@@ -81,7 +81,8 @@ def check_before_load(model_size_mb: int, n_ctx: int,
             "available_mb": 0,
         }
 
-    if headroom < 1024:
+    # The shared-GPU figure is measured, so it needs less slack than the rough ones.
+    if headroom < (512 if shared_gpu and n_gpu_layers > 0 else 1024):
         if n_ctx > 4096:
             suggestion = f"Try reducing context window from {n_ctx} to 4096 tokens"
         elif model_size_mb > 4000:

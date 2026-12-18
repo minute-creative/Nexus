@@ -625,8 +625,8 @@ class TestModelRecommender:
     def test_8gb_computer_keeps_room_for_windows(self):
         from backend.model_recommender import recommend
         best = recommend(self._hw(ram_mb=8192))[0]
-        assert best.filename == "Qwen3-4B-Q6_K.gguf"
-        assert best.memory_gb <= 8192 * 1024 ** 2 / 1e9 * 0.55
+        assert best.filename == "Llama-3.2-3B-Instruct-Q6_K.gguf"
+        assert best.memory_gb <= 8192 * 1024 ** 2 / 1e9 / 2
 
     def test_only_near_lossless_versions_are_offered(self):
         from backend.model_downloader import FEATURED_MODELS

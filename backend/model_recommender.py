@@ -53,7 +53,7 @@ _CATALOG = [
         "versions": [("Q8_0", "Qwen3-4B-Q8_0.gguf", 4.3), ("Q6_K", "Qwen3-4B-Q6_K.gguf", 3.3)],
         "kv_gb": 0.6,
         "quality_tier": "balanced",
-        "description": "Best choice for an 8 GB computer.",
+        "description": "Stronger than the 3B. On an 8 GB computer, close other apps first.",
     },
     {
         "name": "Llama 3.2 3B",
@@ -62,7 +62,7 @@ _CATALOG = [
                      ("Q6_K", "Llama-3.2-3B-Instruct-Q6_K.gguf", 2.6)],
         "kv_gb": 0.45,
         "quality_tier": "lightweight",
-        "description": "Good for quick questions and simple tasks.",
+        "description": "Best fit for an 8 GB computer with other apps open.",
     },
     {
         "name": "Qwen3 1.7B",
@@ -75,7 +75,7 @@ _CATALOG = [
 ]
 
 # A model may use this share of the computer's memory. The rest is for Windows and other apps.
-_RAM_SHARE = 0.55
+_RAM_SHARE = 0.5
 _WORKING_GB = 0.7
 
 
