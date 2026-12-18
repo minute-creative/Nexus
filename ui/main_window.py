@@ -679,7 +679,8 @@ class MainWindow(QMainWindow):
                             sm.set("model.n_gpu_layers", result.n_gpu_layers)
                             sm.set("model.type_k", result.type_k)
                             sm.set("model.type_v", result.type_v)
-                        sm.set("model.n_ctx", result.n_ctx)
+                        if sm.get("model.auto_ctx", True):
+                            sm.set("model.n_ctx", result.n_ctx)
                         sm.set("model.n_batch", result.n_batch)
                         sm.set("model.flash_attn", result.flash_attn)
                         sm.set("model.use_mmap", result.use_mmap)

@@ -560,6 +560,9 @@ class SettingsDialog(QDialog):
         use_mlock = mem_mode == "full_ram"
 
         self._sm.set("model.path", path)
+        if self.ctx_spin.value() != self._sm_int("model.n_ctx", self.ctx_spin.value()):
+            # A size chosen by hand is kept the next time the app tunes itself.
+            self._sm.set("model.auto_ctx", False)
         self._sm.set("model.n_ctx", self.ctx_spin.value())
         self._sm.set("model.n_threads", self.threads_spin.value())
         self._sm.set("model.n_gpu_layers", self.gpu_spin.value())
@@ -1186,6 +1189,7 @@ class SettingsDialog(QDialog):
                 self.kv_precision_combo.setCurrentIndex(i)
                 break
 
+        self._sm.set("model.auto_ctx", True)
         self._sm.set("model.n_ctx", result.n_ctx)
         self._sm.set("model.n_threads", result.n_threads)
         self._sm.set("model.n_batch", result.n_batch)
