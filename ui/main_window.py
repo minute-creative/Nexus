@@ -682,6 +682,8 @@ class MainWindow(QMainWindow):
                         sm.set("model.n_ctx", result.n_ctx)
                         sm.set("model.n_batch", result.n_batch)
                         sm.set("model.flash_attn", result.flash_attn)
+                        sm.set("model.use_mmap", result.use_mmap)
+                        sm.set("model.shared_gpu", result.shared_gpu)
                     except Exception:
                         pass
                     self_.tuned.emit()
@@ -716,7 +718,8 @@ class MainWindow(QMainWindow):
             n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
             n_batch=self._sm.get("model.n_batch", 512),
             n_threads_batch=self._sm.get("model.n_threads_batch", 0),
-            use_mmap=True, use_mlock=False,
+            use_mmap=self._sm.get("model.use_mmap", True), use_mlock=False,
+            shared_gpu=self._sm.get("model.shared_gpu", False),
             flash_attn=self._sm.get("model.flash_attn", False),
             type_k=self._sm.get("model.type_k", 1),
             type_v=self._sm.get("model.type_v", 1),

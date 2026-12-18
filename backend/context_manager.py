@@ -5,8 +5,11 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from backend.model_manager import split_thinking
+
 _KV_MAGIC = b"NXKVNPZ1"
 _KV_MAX_BYTES = 4 * 1024 ** 3
+_KV_WORTH_SECONDS = 10
 
 
 def for_template(messages: list) -> list:
@@ -55,6 +58,8 @@ class ContextManager:
             return  # The model holds another chat.
         if getattr(model_manager, "kv_dirty", False) is True:
             return  # A title, memory or API request used the model since the last reply.
+        if model_manager.reread_seconds() < _KV_WORTH_SECONDS:
+            return  # Reading the chat again is quicker than loading a file this large.
         state = model_manager.save_state()
         if state:
             path = self.kv_dir / f"{conv_id}_{branch}.bin"
@@ -67,7 +72,6 @@ class ContextManager:
                 np.savez(
                     buf,
                     input_ids=state.input_ids,
-                    scores=state.scores,
                     n_tokens=np.array([int(state.n_tokens)], dtype=np.int64),
                     llama_state=np.frombuffer(state.llama_state, dtype=np.uint8),
                     llama_state_size=np.array([int(state.llama_state_size)], dtype=np.int64),
@@ -120,7 +124,8 @@ class ContextManager:
                     return False
                 state = LlamaState(
                     input_ids=npz["input_ids"],
-                    scores=npz["scores"],
+                    # Not needed to continue a chat, and hundreds of megabytes on disk.
+                    scores=np.zeros((), dtype=np.single),
                     n_tokens=int(npz["n_tokens"][0]),
                     llama_state=npz["llama_state"].tobytes(),
                     llama_state_size=int(npz["llama_state_size"][0]),
@@ -294,8 +299,11 @@ class ContextManager:
             {
                 "role": "user",
                 "content": (
-                    "Summarize this conversation history in 3-5 sentences, preserving key context:\n\n"
-                    + "\n".join(f"{m['role'].upper()}: {m['content']}" for m in to_summarize)
+                    "Write notes so this chat can continue without the messages below.\n"
+                    "First list every name, date, number, preference and decision the user gave, "
+                    "one per line, starting with the earliest.\n"
+                    "Then say in 2 sentences what was being discussed.\n\n"
+                    + self._transcript(to_summarize, model_manager.context_info()["total"])
                 ),
             },
         ]
@@ -304,10 +312,37 @@ class ContextManager:
             summary = model_manager.complete(summary_prompt, gen)
         except Exception:
             return messages
+        # A small model drops details from its notes, so the user's own words stay too.
+        summary = f"{split_thinking(summary)[0]}\n\n{self._user_words(to_summarize)}"
 
         if key:
             self._summaries[key] = (len(to_summarize), self._digest(to_summarize), summary)
         return self._with_summary(system_msgs, summary, keep)
+
+    @staticmethod
+    def _plain(message: dict) -> str:
+        content = message.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+        return " ".join(content.split())
+
+    @classmethod
+    def _transcript(cls, messages: list, n_ctx: int) -> str:
+        """The messages as text, each shortened so the whole prompt fits the model."""
+        room = max(60, int((n_ctx - 900) * 3 / len(messages)))
+        return "\n".join(f"{m['role'].upper()}: {cls._plain(m)[:room]}" for m in messages)
+
+    @classmethod
+    def _user_words(cls, messages: list, budget: int = 3000) -> str:
+        """What the user wrote, word for word where it fits, earliest and latest first."""
+        texts = [cls._plain(m)[:300] for m in messages if m.get("role") == "user"]
+        chosen: set[int] = set()
+        for pair in zip(range(len(texts)), reversed(range(len(texts)))):
+            for i in pair:
+                if i not in chosen and len(texts[i]) <= budget:
+                    chosen.add(i)
+                    budget -= len(texts[i])
+        return "Earlier messages from the user:\n" + "\n".join(f"- {texts[i]}" for i in sorted(chosen))
 
     @staticmethod
     def _digest(messages: list) -> str:

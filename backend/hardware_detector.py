@@ -1,6 +1,7 @@
 """Detect CPU, GPU, RAM with accurate methods for Windows and Linux."""
 import os
 import platform
+import re
 import struct
 import subprocess
 from dataclasses import dataclass, field
@@ -191,7 +192,6 @@ def detect_cpu() -> CPUInfo:
         elif info.vendor == "intel" and info.cores_logical > info.cores_physical:
             n = info.name.lower()
             # 12th gen+ markers: i*-12***, i*-13***, i*-14***, Core Ultra
-            import re
             if re.search(r"(1[2-9]\d{2,3}|core ultra)", n):
                 info.is_hybrid = True
                 # P-cores have HT (2 threads each), E-cores don't
@@ -208,7 +208,6 @@ def detect_cpu() -> CPUInfo:
         try:
             with open("/proc/cpuinfo") as f:
                 cpuinfo = f.read()
-            import re
             m = re.search(r"model name\s*:\s*(.+)", cpuinfo)
             if m:
                 info.name = m.group(1).strip()
@@ -228,6 +227,19 @@ def detect_cpu() -> CPUInfo:
             pass
 
     return info
+
+
+def shares_system_ram(vendor: str, name: str) -> bool:
+    """True for graphics built into the processor, which use the computer's own RAM."""
+    n = name.lower()
+    if vendor == "intel":
+        # Only Arc A and B cards (A770, B580) and the Iris Xe MAX have their own memory.
+        return not re.search(r"\barc\b.*\b[ab]\d{2,3}m?\b|xe max", n)
+    if vendor == "amd":
+        # "Radeon Graphics" or a three-digit mobile name such as 780M.
+        return "radeon" in n and not re.search(r"\b(rx|pro)\b", n) and bool(
+            re.search(r"graphics|\b\d{3}m\b", n))
+    return False
 
 
 def detect_gpus() -> list[GPUInfo]:
@@ -270,11 +282,7 @@ def detect_gpus() -> list[GPUInfo]:
                     elif "radeon" in n or "amd" in n or "rx " in n:
                         gpu.vendor = "amd"
 
-                gpu.is_integrated = (
-                    (gpu.vendor == "intel" and any(k in n for k in ("iris", "uhd", "hd graphics")))
-                    or (gpu.vendor == "amd" and "radeon" in n and "graphics" in n
-                        and not any(k in n for k in ("rx ", "pro ")))
-                )
+                gpu.is_integrated = shares_system_ram(gpu.vendor, n)
                 gpus.append(gpu)
 
         # NVIDIA: get accurate VRAM from nvidia-smi
@@ -302,16 +310,15 @@ def detect_gpus() -> list[GPUInfo]:
 
         # Intel integrated GPUs: estimate shared VRAM from system RAM
         for gpu in gpus:
-            if gpu.is_integrated and gpu.vram_mb <= 128:
-                # Windows reports 128MB for iGPU but it can dynamically use more
-                # Intel driver typically allows up to half of system RAM
+            if gpu.is_integrated:
+                # Windows reports a small or capped figure, but lets these GPUs use up
+                # to half of the system RAM. auto_tuner limits this to what is free.
                 ram_total, _ = detect_ram()
-                gpu.vram_mb = min(ram_total // 4, 4096)
+                gpu.vram_mb = ram_total // 2
 
     else:
         # Linux
         lspci = _run(["lspci", "-v"])
-        import re
         for line in lspci.splitlines():
             if "VGA" in line or "3D controller" in line or "Display controller" in line:
                 gpu = GPUInfo()
@@ -368,7 +375,6 @@ def detect_ram() -> tuple[int, int]:
             return 0, 0
     else:
         try:
-            import re
             with open("/proc/meminfo") as f:
                 meminfo = f.read()
             total = avail = 0

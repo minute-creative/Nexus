@@ -166,6 +166,7 @@ class TestContextManager:
         )
         mm = MagicMock()
         mm.save_state.return_value = state
+        mm.reread_seconds.return_value = 60
         self.cm.save_kv(mm, "conv1", "main")
         loaded = []
         mm.load_state.side_effect = loaded.append
@@ -274,7 +275,7 @@ class TestAutoTuner:
                 "context_length": 8192, "file_size_mb": 4000,
             }
             result = auto_tune(hw, model_path="/fake/model.gguf")
-        assert 0 < result.n_gpu_layers <= 32
+        assert 0 < result.n_gpu_layers <= 33
 
     def test_context_does_not_exceed_model_limit(self):
         from backend.auto_tuner import auto_tune
@@ -438,13 +439,13 @@ class TestThinkingMode:
         from backend.model_manager import apply_thinking_mode
         msgs = [{"role": "user", "content": "hello"}]
         result = apply_thinking_mode(msgs, "high", "qwen3-8b")
-        assert result[0]["content"].startswith("/think")
+        assert result == [{"role": "system", "content": "/think"}, msgs[0]]
 
     def test_apply_qwen3_no_think_tag(self):
         from backend.model_manager import apply_thinking_mode
         msgs = [{"role": "user", "content": "hello"}]
         result = apply_thinking_mode(msgs, "low", "qwen3-8b")
-        assert result[0]["content"].startswith("/no_think")
+        assert result == [{"role": "system", "content": "/no_think"}, msgs[0]]
 
     def test_apply_generic_injects_system(self):
         from backend.model_manager import apply_thinking_mode
@@ -615,15 +616,21 @@ class TestModelRecommender:
         tiers = [r.quality_tier for r in recs]
         assert "best" in tiers
 
-    def test_vram_accelerated_has_higher_tps(self):
+    def test_16gb_computer_gets_the_8b_model_in_under_9gb(self):
         from backend.model_recommender import recommend
-        hw_cpu = self._hw(ram_mb=16384)
-        hw_gpu = self._hw(ram_mb=16384, vram_mb=8192, gpu_vendor="nvidia")
-        recs_cpu = recommend(hw_cpu)
-        recs_gpu = recommend(hw_gpu)
-        # GPU variant should report higher TPS for the same model
-        if recs_cpu and recs_gpu:
-            assert recs_gpu[0].estimated_tps >= recs_cpu[0].estimated_tps
+        best = recommend(self._hw(ram_mb=15742))[0]
+        assert best.filename == "Qwen3-8B-Q6_K.gguf"
+        assert best.memory_gb <= 9
+
+    def test_8gb_computer_keeps_room_for_windows(self):
+        from backend.model_recommender import recommend
+        best = recommend(self._hw(ram_mb=8192))[0]
+        assert best.filename == "Qwen3-4B-Q6_K.gguf"
+        assert best.memory_gb <= 8192 * 1024 ** 2 / 1e9 * 0.55
+
+    def test_only_near_lossless_versions_are_offered(self):
+        from backend.model_downloader import FEATURED_MODELS
+        assert FEATURED_MODELS and all("Q8_0" in m["filename"] or "Q6_K" in m["filename"] for m in FEATURED_MODELS)
 
     def test_fits_in_ram_flag(self):
         from backend.model_recommender import recommend
@@ -1626,15 +1633,20 @@ class TestAutoTunerKVPrecision:
     def test_plenty_of_vram_uses_f16(self):
         # 24GB GPU, 4GB model — should fully offload at F16
         r = self._tune(vram_mb=24000, file_mb=4000)
-        assert r.n_gpu_layers == 32
+        assert r.n_gpu_layers == 33  # 32 blocks and the output layer
         assert r.type_k == 1  # F16
+        assert r.use_mmap is False  # or the weights are held twice
 
     def test_tight_vram_switches_to_q8(self):
         # Small GPU: Q8 KV lets it fully offload when F16 can't
         # Use a small model (1GB, 32 layers) on a tiny 4GB GPU
         r = self._tune(vram_mb=4000, file_mb=1000, block_count=32, embed=2048, ctx=2048)
-        # Should use Q8 or Q4 and get full or more layers than F16 alone
-        assert r.type_k in (8, 2) or r.n_gpu_layers >= 0  # at minimum doesn't crash
+        assert r.n_gpu_layers == 33
+
+    def test_never_uses_q4_chat_memory(self):
+        for vram in range(1000, 12000, 250):
+            for file_mb in (1000, 3000, 6000):
+                assert self._tune(vram_mb=vram, file_mb=file_mb).type_k in (1, 8)
 
     def test_q8_enables_flash_attn(self):
         # Any GPU offload path should enable flash attention
@@ -1883,44 +1895,23 @@ class TestVisionManager:
 # ── Phase 8.2 / 9.3 / 10.2 Tests ────────────────────────────────────────────
 
 class TestPersonaEngine:
-    def test_build_prefix_empty_vault(self, tmp_path):
+    def test_no_memories_changes_nothing(self, tmp_path):
         from backend.memory_vault import MemoryVault
-        from backend.persona_engine import build_system_prefix
-        vault = MemoryVault(str(tmp_path / "mem"))
-        result = build_system_prefix(vault, "hello", "Be helpful.")
-        assert result == "Be helpful."
+        from backend.persona_engine import add_memories
+        messages = [{"role": "user", "content": "hello"}]
+        assert add_memories(messages, MemoryVault(str(tmp_path / "mem")), "hello") == messages
 
-    def test_build_prefix_with_facts(self, tmp_path):
+    def test_memories_go_with_the_question_not_the_system_message(self, tmp_path):
         from backend.memory_vault import MemoryVault
-        from backend.persona_engine import build_system_prefix
+        from backend.persona_engine import add_memories
         vault = MemoryVault(str(tmp_path / "mem"))
         vault.remember("preferences", "User prefers Python over JavaScript")
-        result = build_system_prefix(vault, "python", "Be helpful.")
-        assert "Remembered" in result
-        assert "Be helpful." in result
-
-    def test_inject_adds_system_message(self, tmp_path):
-        from backend.memory_vault import MemoryVault
-        from backend.persona_engine import inject_into_messages
-        vault = MemoryVault(str(tmp_path / "mem"))
-        vault.remember("facts", "User is a senior backend engineer")
-        messages = [{"role": "user", "content": "help me"}]
-        result = inject_into_messages(messages, vault, "backend engineer")
-        assert result[0]["role"] == "system"
-        assert len(result) == 2
-
-    def test_inject_merges_existing_system(self, tmp_path):
-        from backend.memory_vault import MemoryVault
-        from backend.persona_engine import inject_into_messages
-        vault = MemoryVault(str(tmp_path / "mem"))
-        vault.remember("facts", "User likes dark mode")
-        messages = [
-            {"role": "system", "content": "You are helpful."},
-            {"role": "user", "content": "hi"},
-        ]
-        result = inject_into_messages(messages, vault, "dark mode")
-        assert result[0]["role"] == "system"
-        assert "You are helpful." in result[0]["content"]
+        messages = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "Which language?"}]
+        result = add_memories(messages, vault, "python")
+        assert result[0] == messages[0]
+        assert "prefers Python" in result[1]["content"]
+        assert result[1]["content"].endswith("Which language?")
+        assert messages[1]["content"] == "Which language?"
 
     def test_should_extract_true(self):
         from backend.persona_engine import should_extract

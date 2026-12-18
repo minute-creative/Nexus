@@ -555,7 +555,8 @@ class SettingsDialog(QDialog):
             return
         mode_map = {0: "full_ram", 1: "ram_ssd", 2: "ssd_only"}
         mem_mode = mode_map.get(self.memory_combo.currentIndex(), "ram_ssd")
-        use_mmap = mem_mode in ("ram_ssd", "ssd_only")
+        # Off when the whole model is on the GPU, or it would be held in memory twice.
+        use_mmap = mem_mode in ("ram_ssd", "ssd_only") and self._sm_bool("model.use_mmap", True)
         use_mlock = mem_mode == "full_ram"
 
         self._sm.set("model.path", path)
@@ -578,6 +579,7 @@ class SettingsDialog(QDialog):
                 flash_attn=self._sm_bool("model.flash_attn", False),
                 type_k=self._sm_int("model.type_k", 1),
                 type_v=self._sm_int("model.type_v", 1),
+                shared_gpu=self._sm_bool("model.shared_gpu", False),
             )
             if isinstance(worker, QThread):
                 self._load_worker = worker
@@ -1051,7 +1053,6 @@ class SettingsDialog(QDialog):
         self.kv_precision_combo = QComboBox()
         self.kv_precision_combo.addItem("F16 - full precision (default)", 1)
         self.kv_precision_combo.addItem("Q8_0 - ~50% less VRAM (recommended)", 8)
-        self.kv_precision_combo.addItem("Q4_0 - ~75% less VRAM", 2)
         saved_type_k = self._sm_int("model.type_k", 1)
         for i in range(self.kv_precision_combo.count()):
             if self.kv_precision_combo.itemData(i) == saved_type_k:
@@ -1192,12 +1193,14 @@ class SettingsDialog(QDialog):
         self._sm.set("model.type_k", result.type_k)
         self._sm.set("model.type_v", result.type_v)
         self._sm.set("model.flash_attn", result.flash_attn)
+        self._sm.set("model.use_mmap", result.use_mmap)
+        self._sm.set("model.shared_gpu", result.shared_gpu)
         self._sm.set("model.backend", result.backend)
         self._sm.set("model.auto_gpu_layers", True)
         self._sm.set("model.auto_threads", True)
         self._sm.set("auto_configured", True)
 
-        kv_labels = {1: "F16", 8: "Q8_0 (-50% VRAM)", 2: "Q4_0 (-75% VRAM)"}
+        kv_labels = {1: "F16", 8: "Q8_0 (-50% VRAM)"}
         explanation = "\n".join(result.explanation) if result.explanation else ""
         self._set_auto_status(
             f"Auto-configured for {result.backend.upper()}"

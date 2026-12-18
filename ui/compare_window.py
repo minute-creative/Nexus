@@ -68,6 +68,7 @@ class CompareWorker(QThread):
             n_threads_batch=tuned.n_threads_batch, n_batch=tuned.n_batch,
             n_gpu_layers=tuned.n_gpu_layers, flash_attn=tuned.flash_attn,
             type_k=tuned.type_k, type_v=tuned.type_v,
+            use_mmap=tuned.use_mmap, shared_gpu=tuned.shared_gpu,
         )
         self.status.emit(pane, "Reading the question...")
         asked = time.monotonic()

@@ -86,7 +86,7 @@ def test_discrete_gpu_unaffected_by_low_system_ram(tmp_path, monkeypatch):
     r = _tune(tmp_path, monkeypatch, _hw(integrated=False, ram_available_mb=4700))
 
     # 1.9 GB weights + KV fit easily in ~6.9 GB of dedicated VRAM -> full offload.
-    assert r.n_gpu_layers == _META["block_count"], "\n".join(r.explanation)
+    assert r.n_gpu_layers == _META["block_count"] + 1, "\n".join(r.explanation)
     # Footprint is allowed to exceed free *system* RAM because VRAM is separate.
     footprint = _FILE_MB + _kv_mb(r.n_ctx, r.type_k) + _OVERHEAD
     assert footprint <= int(8192 * 0.85) + 1

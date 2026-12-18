@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
 
 from backend.context_manager import ContextManager, for_template
 from backend.model_manager import InferenceWorker, THINKING_MODES, apply_thinking_mode, split_thinking
-from backend.persona_engine import inject_into_messages
+from backend.persona_engine import add_memories
 from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
 from backend.win_notifications import send_toast, should_notify
 
@@ -896,22 +896,7 @@ class _PrepareTurnWorker(QThread):
         if not isinstance(mem_enabled, bool):
             mem_enabled = True
         if self._memory_vault and mem_enabled:
-            base_sys = (
-                prompt_msgs[0]["content"]
-                if prompt_msgs and prompt_msgs[0].get("role") == "system"
-                else ""
-            )
-            before_len = len(base_sys)
-            prompt_msgs = inject_into_messages(prompt_msgs, self._memory_vault, text, base_sys)
-            after_sys = prompt_msgs[0]["content"] if prompt_msgs and prompt_msgs[0].get("role") == "system" else ""
-            if len(after_sys) == before_len and hasattr(self._memory_vault, "build_context"):
-                ctx = self._memory_vault.build_context(800)
-                if ctx:
-                    if prompt_msgs and prompt_msgs[0].get("role") == "system":
-                        prompt_msgs[0] = dict(prompt_msgs[0])
-                        prompt_msgs[0]["content"] = ctx + "\n\n" + prompt_msgs[0]["content"]
-                    else:
-                        prompt_msgs = [{"role": "system", "content": ctx}] + prompt_msgs
+            prompt_msgs = add_memories(prompt_msgs, self._memory_vault, text)
 
         sources: list[str] = []
         if self._rag_engine:
@@ -919,6 +904,11 @@ class _PrepareTurnWorker(QThread):
                 prompt_msgs = self._rag_engine.build_messages(text, prompt_msgs)
                 found = getattr(self._rag_engine, "last_sources", [])
                 sources = list(found) if isinstance(found, list) else []
+                held = getattr(self._rag_engine, "last_held_back", [])
+                if isinstance(held, list) and held:
+                    self.notice.emit(
+                        "Left out of this answer, because it gives orders to the AI instead of information:\n"
+                        + "\n".join(line[:200] for line in held[:5]))
             except Exception as e:
                 self.notice.emit(f"Your files could not be searched, so this answer does not use them: {e}")
 
@@ -2123,24 +2113,14 @@ class ChatWidget(QWidget):
 
         self._begin_turn(messages, text, img_path)
 
-    def _save_kv_async(self, conv: dict | None = None, branch: str = "", then=None):
-        """Save the model's state for a chat, then call *then* on the UI thread."""
-        conv = conv or self._conv
-        if not (conv and self._mm.is_loaded()):
-            if then:
-                then()
+    def _save_kv_async(self):
+        """Keep the model's state for this chat, for when the user comes back."""
+        if not (self._conv and self._mm.is_loaded()):
             return
-        w = _SaveKVWorker(self._cm, self._mm, conv["id"],
-                          branch or conv.get("current_branch", "main"), parent=self)
+        w = _SaveKVWorker(self._cm, self._mm, self._conv["id"],
+                          self._conv.get("current_branch", "main"), parent=self)
         self._kv_workers.append(w)
-
-        def done():
-            if w in self._kv_workers:
-                self._kv_workers.remove(w)
-            if then:
-                then()
-
-        w.finished.connect(done, Qt.QueuedConnection)
+        w.finished.connect(lambda: self._kv_workers.remove(w) if w in self._kv_workers else None)
         w.start()
 
     def _on_token(self, tok: str):
@@ -2190,8 +2170,7 @@ class ChatWidget(QWidget):
         if should_notify():
             send_toast("MiniKeep.ai", answer[:80].replace("\n", " "))
 
-        # The state is saved first: a title or memory request replaces it in the model.
-        self._save_kv_async(turn.conv, turn.branch, then=lambda: self._after_reply(turn.conv, messages))
+        self._after_reply(turn.conv, messages)
 
     def _after_reply(self, conv: dict, messages: list):
         is_first = sum(1 for m in messages if m.get("role") == "user") == 1
@@ -2230,6 +2209,7 @@ class ChatWidget(QWidget):
 
     def _show_system_message(self, text: str):
         lbl = QLabel(text)
+        lbl.setTextFormat(Qt.PlainText)
         lbl.setProperty("class", "muted")
         lbl.setContentsMargins(12, 4, 12, 4)
         lbl.setWordWrap(True)

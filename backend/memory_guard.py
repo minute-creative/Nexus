@@ -18,7 +18,7 @@ def _available_ram_mb() -> float:
         return 0.0
 
 
-_KV_BYTES_PER_VALUE = {1: 2.0, 8: 1.0625, 2: 0.5625}  # F16, Q8_0, Q4_0
+_KV_BYTES_PER_VALUE = {1: 2.0, 8: 1.0625}  # F16, Q8_0
 
 
 def kv_cache_mb(model_path: str, n_ctx: int, type_k: int = 1) -> float:
@@ -33,7 +33,7 @@ def kv_cache_mb(model_path: str, n_ctx: int, type_k: int = 1) -> float:
 
 
 def estimate_load_mb(model_size_mb: int, n_ctx: int, n_gpu_layers: int = 0,
-                     kv_mb: float = 0.0) -> float:
+                     kv_mb: float = 0.0, shared_gpu: bool = False) -> float:
     """Rough estimate of RAM needed to load and run this model.
 
     With mmap enabled (default), model weights are demand-paged so only a fraction
@@ -44,6 +44,9 @@ def estimate_load_mb(model_size_mb: int, n_ctx: int, n_gpu_layers: int = 0,
     """
     if kv_mb <= 0:
         kv_mb = (n_ctx / 1024) * 144 * max(model_size_mb / 5000, 0.3)
+    if n_gpu_layers > 0 and shared_gpu:
+        # Measured: Qwen3 1.7B Q8 took 3,345 MB for 1,749 MB of weights and 896 MB of KV.
+        return model_size_mb + kv_mb + 700
     if n_gpu_layers == 0:
         # CPU-only: ~30% of model weights stay resident due to mmap + OS page cache
         weights_resident_mb = model_size_mb * 0.3
@@ -57,7 +60,7 @@ def estimate_load_mb(model_size_mb: int, n_ctx: int, n_gpu_layers: int = 0,
 
 
 def check_before_load(model_size_mb: int, n_ctx: int,
-                      n_gpu_layers: int = 0, kv_mb: float = 0.0) -> dict:
+                      n_gpu_layers: int = 0, kv_mb: float = 0.0, shared_gpu: bool = False) -> dict:
     """Check if loading a model is safe.
 
     Returns:
@@ -65,7 +68,7 @@ def check_before_load(model_size_mb: int, n_ctx: int,
          "estimated_mb": float, "available_mb": float}
     """
     available = _available_ram_mb()
-    estimated = estimate_load_mb(model_size_mb, n_ctx, n_gpu_layers, kv_mb)
+    estimated = estimate_load_mb(model_size_mb, n_ctx, n_gpu_layers, kv_mb, shared_gpu)
     headroom = available - estimated
 
     if available == 0:
@@ -82,7 +85,7 @@ def check_before_load(model_size_mb: int, n_ctx: int,
         if n_ctx > 4096:
             suggestion = f"Try reducing context window from {n_ctx} to 4096 tokens"
         elif model_size_mb > 4000:
-            suggestion = "Try a smaller quantization (Q4 instead of Q6) or fewer parameters"
+            suggestion = "Try a smaller model"
         else:
             suggestion = "Close other applications to free RAM before loading"
 

@@ -4,68 +4,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from backend.model_recommender import all_versions
+
 
 def default_models_dir() -> Path:
     return Path.home() / ".nexus" / "models"
 
-FEATURED_MODELS = [
-    {
-        "name": "Qwen3-8B Q4_K_M (recommended)",
-        "repo": "Qwen/Qwen3-8B-GGUF",
-        "filename": "Qwen3-8B-Q4_K_M.gguf",
-        "size_gb": 5.0,
-        "description": "Best daily driver. Fast, smart, native thinking tokens.",
-        "source": "huggingface",
-    },
-    {
-        "name": "Qwen3-4B Q5_K_M (fast)",
-        "repo": "Qwen/Qwen3-4B-GGUF",
-        "filename": "Qwen3-4B-Q5_K_M.gguf",
-        "size_gb": 2.9,
-        "description": "Fastest option. Great for quick answers.",
-        "source": "huggingface",
-    },
-    {
-        "name": "Qwen3-14B Q4_K_M (smart)",
-        "repo": "Qwen/Qwen3-14B-GGUF",
-        "filename": "Qwen3-14B-Q4_K_M.gguf",
-        "size_gb": 9.0,
-        "description": "Deeper reasoning. Needs RAM+SSD mode.",
-        "source": "huggingface",
-    },
-    {
-        "name": "Gemma-2-9B Q4_K_M",
-        "repo": "bartowski/gemma-2-9b-it-GGUF",
-        "filename": "gemma-2-9b-it-Q4_K_M.gguf",
-        "size_gb": 5.4,
-        "description": "Great for creative writing and instruction following.",
-        "source": "huggingface",
-    },
-    {
-        "name": "Gemma-2-2B Q4_K_M",
-        "repo": "bartowski/gemma-2-2b-it-GGUF",
-        "filename": "gemma-2-2b-it-Q4_K_M.gguf",
-        "size_gb": 1.7,
-        "description": "Compact and capable.",
-        "source": "huggingface",
-    },
-    {
-        "name": "Llama-3.2-3B Q4_K_M",
-        "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
-        "filename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-        "size_gb": 2.0,
-        "description": "Meta Llama 3.2, very fast on CPU.",
-        "source": "huggingface",
-    },
-    {
-        "name": "Mistral-7B Q4_K_M",
-        "repo": "TheBloke/Mistral-7B-Instruct-v0.2-GGUF",
-        "filename": "mistral-7b-instruct-v0.2.Q4_K_M.gguf",
-        "size_gb": 4.4,
-        "description": "Reliable all-rounder.",
-        "source": "huggingface",
-    },
-]
+FEATURED_MODELS = all_versions()
 
 
 def _resolve_url(url: str) -> str:

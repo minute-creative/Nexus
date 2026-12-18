@@ -81,7 +81,7 @@ Run this checklist before committing ANY code change. Every item must pass.
 - [ ] **No deprecated Windows APIs**: Never use `wmic` (removed in Win11 24H2+). Use `Get-CimInstance` via PowerShell.
 - [ ] **CPU flags from hardware, not name strings**: Use `ctypes.windll.kernel32.IsProcessorFeaturePresent()` on Windows, `/proc/cpuinfo` flags on Linux. Never guess from CPU model name.
 - [ ] **GGUF metadata from actual file**: Use `machine_detector.read_gguf_meta()` for block_count, embedding_length, context_length. Never parse from filename.
-- [ ] **iGPU VRAM is estimated, not reported**: Windows reports 128MB for integrated GPUs. Estimate from `min(system_ram/4, 4096)` for Intel/AMD iGPUs.
+- [ ] **iGPU VRAM is estimated, not reported**: Windows reports a wrong or capped figure for integrated GPUs. Use half of system RAM, which is what Windows allows them, and let `auto_tuner` limit it to free RAM. `shares_system_ram()` decides what is integrated (Core Ultra "Arc 130T" is, "Arc A770" is not).
 - [ ] **All model load paths auto-tune**: Every path that calls `model_manager.load()` must go through `_load_model_with_autotune()`. Check: settings dialog load, quick-switch combo, model/effort picker, download dialog load.
 - [ ] **n_batch is passed to Llama()**: The `n_batch` parameter must be in every `model_manager.load()` call. It affects prompt processing speed.
 - [ ] **Imports at top of file**: No `import` statements at the bottom of a file or in the middle of a class.

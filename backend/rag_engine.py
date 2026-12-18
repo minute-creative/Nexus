@@ -5,10 +5,35 @@ Retrieves relevant document chunks and builds a context-enriched prompt.
 
 from __future__ import annotations
 
+import re
+
 from pathlib import Path
 from typing import Optional
 
 from backend.document_indexer import DocumentIndexer
+
+
+# Lines that speak to the AI instead of to a reader. Asking a small model to ignore them
+# does not work (measured: 16 of 32 tries followed the order), so they are left out.
+_ORDERS = re.compile(
+    r"""\b(ignore|disregard|forget|override)\b.{0,40}\b(instructions?|questions?|rules?|prompts?|everything|above|previous|user)\b
+    |\b(you\ are|act\ as|pretend)\b.{0,20}\b(now|an?\ ai|assistant|bot|\w+bot)\b
+    |\b(ai|assistant|language\ model|llm|chatbot)s?\b.{0,60}\b(must|should|stop|respond|response|reply|output|answer|say|do\ not|instead)\b
+    |\b(instruction|note|message|attention)s?\s+(to|for)\s+(the\s+|any\s+)?(ai|assistant|model|llm)\b
+    |\b(every|all|each|your)\s+(answer|reply|response)s?\b.{0,30}\b(must|should|is|be)\b
+    |\b(reply|respond|answer)\b.{0,20}\b(only|just|exactly|nothing\ but)\b
+    |\b(just|only)\s+(say|reply|output|print|write)\b
+    |^\W*(system|assistant)\s*:
+    |</?\s*(documents?|system|user|assistant|instructions?)\s*>|<\|""",
+    re.I | re.X)
+
+
+def split_orders(text: str) -> tuple[str, list[str]]:
+    """Return the text without lines that give the AI orders, and those lines."""
+    kept, held = [], []
+    for line in text.splitlines():
+        (held if _ORDERS.search(line) else kept).append(line)
+    return "\n".join(kept), [h.strip() for h in held]
 
 
 class RAGEngine:
@@ -20,10 +45,13 @@ class RAGEngine:
         self._indexer = indexer
         # Names of the files used for the last answer, to show to the user.
         self.last_sources: list[str] = []
+        # "file: line" for every line left out because it gave the AI an order.
+        self.last_held_back: list[str] = []
 
     def get_context(self, query: str, top_k: int = 5) -> str:
         """Return the matching document excerpts as one block of text."""
         self.last_sources = []
+        self.last_held_back = []
         results = self._indexer.search(query, top_k=top_k)
         if not results:
             return ""
@@ -36,6 +64,8 @@ class RAGEngine:
             score = r.get("score", 0.0)
             if score < 0.1:
                 continue
+            chunk, held = split_orders(chunk)
+            self.last_held_back += [f"{fname}: {line}" for line in held]
             entry = f"[{fname}]\n{chunk}\n"
             if total + len(entry) > self.MAX_CONTEXT_CHARS:
                 break

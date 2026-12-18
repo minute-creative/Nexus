@@ -1,7 +1,9 @@
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 
@@ -43,19 +45,12 @@ def apply_thinking_mode(messages: List[Dict], mode: str, model_name: str) -> Lis
     is_qwen3 = "qwen3" in model_name.lower() or "qwen-3" in model_name.lower()
 
     if is_qwen3:
-        for i in range(len(msgs) - 1, -1, -1):
-            if msgs[i].get("role") == "user":
-                content = msgs[i]["content"]
-                if isinstance(content, list):
-                    switch = "/think" if cfg["think_tokens"] else "/no_think"
-                    msgs[i]["content"] = [{"type": "text", "text": switch}] + content
-                elif cfg["think_tokens"]:
-                    if not content.strip().startswith("/think") and not content.strip().startswith("/no_think"):
-                        msgs[i]["content"] = "/think\n" + content
-                else:
-                    if not content.strip().startswith("/no_think"):
-                        msgs[i]["content"] = "/no_think\n" + content
-                break
+        # In the system message the switch stays put, so a follow-up reuses what was read.
+        switch = "/think" if cfg["think_tokens"] else "/no_think"
+        if msgs and msgs[0].get("role") == "system":
+            msgs[0]["content"] += "\n\n" + switch
+        else:
+            msgs.insert(0, {"role": "system", "content": switch})
     else:
         if cfg["think_tokens"]:
             system_inject = {
@@ -98,7 +93,8 @@ class LoadWorker(QThread):
                                           self._kwargs.get("n_ctx", 4096),
                                           self._kwargs.get("n_gpu_layers", 0),
                                           kv_cache_mb(self._path, self._kwargs.get("n_ctx", 4096),
-                                                      self._kwargs.get("type_k", 1)))
+                                                      self._kwargs.get("type_k", 1)),
+                                          self._mm._shared_gpu)
                 if not check["safe"]:
                     raise MemoryError(f"OOM risk: {check['reason']}. {check['suggestion']}")
             self._mm._model = Llama(**self._kwargs)
@@ -217,6 +213,11 @@ class ModelManager:
         self.last_load: Dict[str, Any] = {}
         # True when the model's state does not belong to the open chat.
         self.kv_dirty = True
+        self._shared_gpu = False
+        # How the last prompt was read: tokens read, tokens reused, seconds.
+        self.last_read: Dict[str, Any] = {}
+        # Tokens read per second, from the last prompt long enough to measure.
+        self.read_speed = 0.0
 
     def is_loaded(self) -> bool:
         return self._model is not None
@@ -261,8 +262,9 @@ class ModelManager:
             flash_attn=flash_attn, verbose=False,
         )
         if n_gpu_layers > 0:
-            kwargs["type_k"] = type_k
-            kwargs["type_v"] = type_v
+            # Older settings can hold 2 (Q4_0), which badly damages answers. Use Q8_0.
+            kwargs["type_k"] = 8 if type_k == 2 else type_k
+            kwargs["type_v"] = 8 if type_v == 2 else type_v
             if main_gpu > 0:
                 kwargs["main_gpu"] = main_gpu
             if tensor_split:
@@ -279,27 +281,29 @@ class ModelManager:
              flash_attn: bool = False,
              type_k: int = 1, type_v: int = 1,
              main_gpu: int = 0, tensor_split=None,
-             lora_path: str = "", lora_scale: float = 1.0):
+             lora_path: str = "", lora_scale: float = 1.0,
+             shared_gpu: bool = False):
         """Synchronous model load (blocks caller thread).
 
         type_k / type_v control KV cache quantization:
           1  = F16  (default, full precision)
           8  = Q8_0 (~50% less VRAM, negligible quality loss)
-          2  = Q4_0 (~75% less VRAM, slight quality loss on long context)
         Flash attention + Q8 KV is the recommended combo for GPU offload.
         """
         self.last_load = dict(
             path=path, n_ctx=n_ctx, n_threads=n_threads, n_gpu_layers=n_gpu_layers,
             n_batch=n_batch, n_threads_batch=n_threads_batch, use_mmap=use_mmap,
             use_mlock=use_mlock, flash_attn=flash_attn, type_k=type_k, type_v=type_v,
-            main_gpu=main_gpu, tensor_split=tensor_split, lora_path=lora_path, lora_scale=lora_scale)
+            main_gpu=main_gpu, tensor_split=tensor_split, lora_path=lora_path, lora_scale=lora_scale,
+            shared_gpu=shared_gpu)
+        self._shared_gpu = shared_gpu
         self.unload()
         from llama_cpp import Llama
         from backend.memory_guard import kv_cache_mb, model_size_mb, check_before_load
         size_mb = model_size_mb(path)
         if size_mb > 0:
             check = check_before_load(size_mb, n_ctx, n_gpu_layers,
-                                      kv_cache_mb(path, n_ctx, type_k if n_gpu_layers > 0 else 1))
+                                      kv_cache_mb(path, n_ctx, type_k if n_gpu_layers > 0 else 1), shared_gpu)
             if not check["safe"]:
                 raise MemoryError(f"OOM risk: {check['reason']}. {check['suggestion']}")
         kwargs = self._build_load_kwargs(
@@ -323,13 +327,16 @@ class ModelManager:
                    n_gpu_layers: int = 0, n_batch: int = 512, n_threads_batch: int = 0,
                    use_mmap: bool = True, use_mlock: bool = False, flash_attn: bool = False,
                    type_k: int = 1, type_v: int = 1, main_gpu: int = 0, tensor_split=None,
-                   lora_path: str = "", lora_scale: float = 1.0) -> "LoadWorker":
+                   lora_path: str = "", lora_scale: float = 1.0,
+             shared_gpu: bool = False) -> "LoadWorker":
         """Return a LoadWorker (not yet started). Connect its signals then call .start()."""
         self.last_load = dict(
             path=path, n_ctx=n_ctx, n_threads=n_threads, n_gpu_layers=n_gpu_layers,
             n_batch=n_batch, n_threads_batch=n_threads_batch, use_mmap=use_mmap,
             use_mlock=use_mlock, flash_attn=flash_attn, type_k=type_k, type_v=type_v,
-            main_gpu=main_gpu, tensor_split=tensor_split, lora_path=lora_path, lora_scale=lora_scale)
+            main_gpu=main_gpu, tensor_split=tensor_split, lora_path=lora_path, lora_scale=lora_scale,
+            shared_gpu=shared_gpu)
+        self._shared_gpu = shared_gpu
         self.unload()
         kwargs = self._build_load_kwargs(
             path, n_ctx, n_threads, n_gpu_layers, n_batch, n_threads_batch,
@@ -394,7 +401,40 @@ class ModelManager:
             raise RuntimeError("No model loaded")
         with self._infer_lock:
             self.kv_dirty = True
-            yield from self._stream_locked(messages, gen_settings, json_mode)
+            held = self._held_tokens()
+            start = time.monotonic()
+            chunks = self._stream_locked(messages, gen_settings, json_mode)
+            for first in chunks:
+                self._note_read(held, time.monotonic() - start)
+                yield first
+                break
+            yield from chunks
+
+    def _held_tokens(self) -> Optional[np.ndarray]:
+        try:
+            return np.array(self._model.input_ids[:self._model.n_tokens])
+        except (AttributeError, TypeError, IndexError):
+            return None
+
+    def _note_read(self, before: Optional[np.ndarray], seconds: float) -> None:
+        """Work out how much of the prompt was already in the model."""
+        now = self._held_tokens()
+        if before is None or now is None:
+            return
+        n = min(len(before), len(now))
+        differs = np.flatnonzero(before[:n] != now[:n])
+        reused = int(differs[0]) if len(differs) else n
+        read = len(now) - reused
+        self.last_read = {"read": read, "reused": reused, "seconds": seconds}
+        if read >= 64 and seconds > 0:
+            self.read_speed = read / seconds
+
+    def reread_seconds(self) -> float:
+        """How long the model would need to read its current chat again."""
+        try:
+            return self._model.n_tokens / self.read_speed
+        except (AttributeError, ZeroDivisionError, TypeError):
+            return 0.0
 
     def _stream_locked(self, messages: List[Dict], gen_settings: Dict, json_mode: bool):
         if self._model is None:

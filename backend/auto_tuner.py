@@ -14,11 +14,13 @@ class TuneResult:
     use_mmap: bool = True
     use_mlock: bool = False
     flash_attn: bool = False
-    # KV cache precision: 1=F16 (full), 8=Q8_0 (~50% VRAM), 2=Q4_0 (~75% VRAM)
+    # KV cache precision: 1=F16 (full), 8=Q8_0 (~50% VRAM)
     type_k: int = 1
     type_v: int = 1
     backend: str = "cpu"
     gpu_name: str = ""
+    # The GPU uses the computer's own RAM, so weights on it still count against RAM.
+    shared_gpu: bool = False
     explanation: list = None
 
     def __post_init__(self):
@@ -65,11 +67,13 @@ def _estimate_layer_vram_mb(file_size_mb: int, block_count: int, embedding_dim: 
     return file_size_mb / (block_count + 2)
 
 
-def _snap_ctx(n: int) -> int:
-    for snap in [2048, 4096, 8192, 16384, 32768, 65536, 131072]:
-        if n <= snap:
-            return snap
-    return 131072
+def _fit_ctx(limit: int) -> int:
+    """Largest context size within *limit*.
+
+    8,192 is the automatic maximum: more costs memory in every chat, and longer
+    chats are summarized. A bigger size can still be set by hand.
+    """
+    return next((n for n in (8192, 6144, 4096, 3072) if n <= limit), 2048)
 
 
 def auto_tune(hw: SystemInfo, model_name: str = "",
@@ -145,13 +149,7 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     ram_for_ctx = max(0, ram_mb - file_size_mb - 2048)
     max_ctx_by_ram = int(ram_for_ctx / max(kv_per_token_mb, 0.001)) if kv_per_token_mb > 0 else 8192
 
-    # Don't exceed model's trained context limit or RAM budget
-    target_ctx = min(model_ctx_limit, max(2048, max_ctx_by_ram))
-    snapped = _snap_ctx(target_ctx)
-    # Don't snap above what RAM actually allows
-    if snapped > max_ctx_by_ram and target_ctx < snapped:
-        snapped = _snap_ctx(target_ctx >> 1) if target_ctx > 2048 else 2048
-    result.n_ctx = max(2048, snapped)
+    result.n_ctx = _fit_ctx(min(model_ctx_limit, max_ctx_by_ram))
     result.explanation.append(
         f"Context: {result.n_ctx} tokens "
         f"(model max: {model_ctx_limit}, RAM allows: ~{max_ctx_by_ram})"
@@ -181,6 +179,7 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
         return result
 
     # Budget for GPU allocations (weights + KV + compute buffers).
+    result.shared_gpu = bool(gpu.is_integrated)
     if gpu.is_integrated:
         # Unified memory: the GPU's "VRAM" is a slice of the SAME system RAM, not a
         # separate pool (Apple Silicon, AMD APUs, Intel iGPU/Arc integrated).
@@ -222,11 +221,9 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # At Q8: half that. We reserve for the target context length.
     kv_f16_mb = (2 * block_count * kv_width * result.n_ctx * 2) / (1024 * 1024)
     kv_q8_mb  = kv_f16_mb * 0.50
-    kv_q4_mb  = kv_f16_mb * 0.25
 
     usable_f16 = gpu_vram - overhead_mb - kv_f16_mb
     usable_q8  = gpu_vram - overhead_mb - kv_q8_mb
-    usable_q4  = gpu_vram - overhead_mb - kv_q4_mb
 
     if layer_mb <= 0:
         result.n_gpu_layers = 0
@@ -236,10 +233,9 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
 
     layers_f16 = int(max(0, usable_f16) / layer_mb) if usable_f16 > 0 else 0
     layers_q8  = int(max(0, usable_q8)  / layer_mb) if usable_q8  > 0 else 0
-    layers_q4  = int(max(0, usable_q4)  / layer_mb) if usable_q4  > 0 else 0
 
     # Choose the precision that maximises layers on GPU
-    # Prefer Q8 (negligible quality loss) over Q4 unless Q8 still can't fit model
+    # Q4 is never used: measured on Qwen3 1.7B it nearly doubled perplexity (19.6 to 35.2).
     if layers_f16 >= block_count:
         # Plenty of VRAM — full offload at F16
         result.n_gpu_layers = block_count
@@ -257,15 +253,6 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
         result.explanation.append(
             f"Full GPU offload @ Q8 KV cache: all {block_count} layers "
             f"(KV saved {kv_f16_mb - kv_q8_mb:.0f} MB vs F16, {gpu_vram} MB VRAM)"
-        )
-    elif layers_q4 >= block_count:
-        # Q4 KV needed for full offload
-        result.n_gpu_layers = block_count
-        result.type_k = 2
-        result.type_v = 2
-        result.explanation.append(
-            f"Full GPU offload @ Q4 KV cache: all {block_count} layers "
-            f"(KV saved {kv_f16_mb - kv_q4_mb:.0f} MB vs F16, {gpu_vram} MB VRAM)"
         )
     elif layers_q8 > layers_f16:
         # Partial offload — use Q8 to fit more layers
@@ -293,6 +280,12 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
         )
         result.backend = "cpu"
 
+    if result.n_gpu_layers >= block_count:
+        # One more than the block count also moves the output layer to the GPU.
+        result.n_gpu_layers = block_count + 1
+        # Every weight is copied to the GPU, so a mapped file would be held twice.
+        result.use_mmap = False
+
     # Always use flash attention when offloading to GPU — saves ~20% VRAM on activations
     if result.n_gpu_layers > 0:
         result.flash_attn = True
@@ -303,30 +296,23 @@ def auto_tune(hw: SystemInfo, model_name: str = "",
     # is wrong and leaves context on the table (e.g. 2048 on an 8GB GPU). Re-size
     # by VRAM headroom at the chosen KV precision. Only raises, never lowers.
     if result.n_gpu_layers >= block_count and file_size_mb > 0:
-        kv_factor = {1: 1.0, 8: 0.5, 2: 0.25}.get(result.type_k, 1.0)
-        kv_f16_per_token_mb = (2 * block_count * kv_width * 2) / (1024 * 1024)
-        kv_per_token_mb = kv_f16_per_token_mb * kv_factor
         # Reserve weights + driver overhead + a compute buffer (flash-attn, batch).
         compute_reserve = max(256, int(gpu_vram * 0.08))
         vram_for_kv = gpu_vram - overhead_mb - file_size_mb - compute_reserve
-        if vram_for_kv > 0 and kv_per_token_mb > 0:
-            max_ctx_by_vram = int(vram_for_kv / kv_per_token_mb)
-            vram_ctx = _snap_ctx(min(model_ctx_limit, max_ctx_by_vram))
-            if vram_ctx > max_ctx_by_vram and vram_ctx > 2048:
-                vram_ctx = _snap_ctx(max_ctx_by_vram >> 1)
-            if vram_ctx > result.n_ctx:
-                old = result.n_ctx
-                result.n_ctx = vram_ctx
+        for kv_type, share in ((1, 1.0), (8, 0.53)):
+            fits = _fit_ctx(min(model_ctx_limit, int(vram_for_kv / (kv_per_token_mb * share))))
+            if fits > result.n_ctx and (kv_type == result.type_k or result.n_ctx < 4096):
                 result.explanation.append(
-                    f"Context raised {old} -> {result.n_ctx}: KV cache is in VRAM "
-                    f"when fully offloaded ({vram_for_kv} MB free for KV, "
-                    f"type_k={result.type_k})"
+                    f"Context raised {result.n_ctx} -> {fits}: KV cache is in VRAM "
+                    f"when fully offloaded ({vram_for_kv} MB free for KV, type_k={kv_type})"
                 )
+                result.n_ctx = fits
+                result.type_k = result.type_v = kv_type
 
     return result
 
 
-_KV_NAMES = {1: "F16 (full precision)", 8: "Q8_0 (−50% VRAM)", 2: "Q4_0 (−75% VRAM)"}
+_KV_NAMES = {1: "F16 (full precision)", 8: "Q8_0 (−50% VRAM)"}
 
 
 def format_tune_result(r: TuneResult) -> str:
