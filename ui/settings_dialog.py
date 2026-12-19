@@ -35,7 +35,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from backend import embedding_engine
+from backend.model_downloader import DownloadWorker
 from config.settings_manager import MCP_PRESETS
+from ui.changelog_panel import ChangelogPanel, FoldersPanel
+from ui.privacy_panel import PrivacyPanel
+from ui.voice_panel import VoicePanel
 from ui.theme import ACCENT_PRESETS as THEME_PRESETS
 
 
@@ -125,27 +130,6 @@ class _EndpointTestWorker(QThread):
                 self.done.emit(f"HTTP {r.status_code}: {r.text[:80]}", False)
         except httpx.ConnectError:
             self.done.emit("Server not running", False)
-        except Exception as e:
-            self.done.emit(f"Error: {e}", False)
-
-
-class _EmbedInstallWorker(QThread):
-    done = Signal(str, bool)
-
-    def __init__(self, model_id: str, parent=None):
-        super().__init__(parent)
-        self._model_id = model_id
-
-    def run(self):
-        try:
-            from sentence_transformers import SentenceTransformer
-            SentenceTransformer(self._model_id)
-            self.done.emit(f"{self._model_id} is ready.", True)
-        except ImportError:
-            self.done.emit(
-                "sentence-transformers not installed - run: pip install sentence-transformers",
-                False,
-            )
         except Exception as e:
             self.done.emit(f"Error: {e}", False)
 
@@ -271,6 +255,13 @@ class MCPServerEditor(QDialog):
         return cfg
 
 
+# The left-hand list. Every name is the title of a page in SettingsDialog.tabs.
+_SECTIONS = (
+    ("Everyday", ("Model", "Appearance", "Memory", "Files", "File Search", "Voice", "Persona", "Privacy")),
+    ("System", ("Hardware", "MCP", "Agent", "Agent Changes", "API Server", "Sync", "Audit Log", "License")),
+)
+
+
 class SettingsDialog(QDialog):
     accent_changed = Signal(str)
     theme_changed = Signal(str)
@@ -298,7 +289,8 @@ class SettingsDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.setMinimumSize(720, 560)
+        self.setMinimumSize(760, 560)
+        self.resize(960, 680)
         self._mm = model_manager
         self._sm = settings_manager
         self._ctxm = context_manager
@@ -311,11 +303,11 @@ class SettingsDialog(QDialog):
         self._load_worker = None
         self._hw_worker = None
         self._tune_worker = None
-        self._embed_worker = None
+        self._search_worker = None
         self._hash_worker = None
         self._test_worker = None
         self._pinned_hashes: dict[str, str] = {}
-        self._adv_tabs = {"API Server", "Sync", "Audit Log", "Embeddings", "Agent", "License"}
+        self._adv_tabs = {"API Server", "Sync", "Audit Log", "Agent", "License"}
         self._setup_ui()
 
     def _sm_bool(self, key: str, default: bool) -> bool:
@@ -360,8 +352,19 @@ class SettingsDialog(QDialog):
         mb.addWidget(mode_hint, 1)
         layout.addWidget(mode_bar)
 
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        self._section_list = QListWidget()
+        self._section_list.setProperty("class", "section-list")
+        self._section_list.setAccessibleName("Settings sections")
+        self._section_list.setFixedWidth(180)
+        self._section_list.currentItemChanged.connect(self._on_section_chosen)
+        body.addWidget(self._section_list)
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, 1)
+        self.tabs.tabBar().hide()
+        self.tabs.currentChanged.connect(self._show_current_section)
+        body.addWidget(self.tabs, 1)
+        layout.addLayout(body, 1)
 
         self._build_model_tab()
         self._build_api_tab()
@@ -375,7 +378,16 @@ class SettingsDialog(QDialog):
         self._build_persona_tab()
         self._build_license_tab()
 
+        for heading, names in _SECTIONS:
+            item = QListWidgetItem(heading)
+            item.setFlags(Qt.NoItemFlags)
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+            self._section_list.addItem(item)
+            self._section_list.addItems(names)
         self._apply_simple_mode(is_simple)
+        self._show_current_section()
 
         btn_wrap = QWidget()
         bw = QHBoxLayout(btn_wrap)
@@ -406,6 +418,17 @@ class SettingsDialog(QDialog):
             tab_name = self.tabs.tabText(i)
             visible = True if show_adv else (tab_name not in self._adv_tabs)
             self.tabs.setTabVisible(i, visible)
+            for item in self._section_list.findItems(tab_name, Qt.MatchExactly):
+                item.setHidden(not visible)
+
+    def _on_section_chosen(self, item):
+        if item:
+            self.select_tab(item.text())
+
+    def _show_current_section(self, _index: int = 0):
+        items = self._section_list.findItems(self.tabs.tabText(self.tabs.currentIndex()), Qt.MatchExactly)
+        if items:
+            self._section_list.setCurrentItem(items[0])
 
     def _build_model_tab(self):
         scroll = QScrollArea()
@@ -452,7 +475,7 @@ class SettingsDialog(QDialog):
         self.model_path_edit.textChanged.connect(lambda _t: self._refresh_model_hash())
         layout.addWidget(file_grp)
 
-        mem_grp = QGroupBox("Speed & Memory Balance")
+        mem_grp = QGroupBox("Speed && Memory Balance")
         ml = QFormLayout(mem_grp)
         self.memory_combo = QComboBox()
         self.memory_combo.setAccessibleName("Memory usage preset")
@@ -472,7 +495,7 @@ class SettingsDialog(QDialog):
         adv_l.setContentsMargins(0, 0, 0, 0)
         adv_l.setSpacing(12)
 
-        param_grp = QGroupBox("Context & Compute Parameters")
+        param_grp = QGroupBox("Context && Compute Parameters")
         pl = QFormLayout(param_grp)
 
         self.ctx_spin = QSpinBox()
@@ -492,7 +515,7 @@ class SettingsDialog(QDialog):
         pl.addRow("GPU layers (n_gpu_layers):", self.gpu_spin)
         adv_l.addWidget(param_grp)
 
-        gen_grp = QGroupBox("Sampling & Generation")
+        gen_grp = QGroupBox("Sampling && Generation")
         gl = QFormLayout(gen_grp)
 
         self.temp_spin = QDoubleSpinBox()
@@ -554,10 +577,14 @@ class SettingsDialog(QDialog):
             return
         mode_map = {0: "full_ram", 1: "ram_ssd", 2: "ssd_only"}
         mem_mode = mode_map.get(self.memory_combo.currentIndex(), "ram_ssd")
-        use_mmap = mem_mode in ("ram_ssd", "ssd_only")
+        # Off when the whole model is on the GPU, or it would be held in memory twice.
+        use_mmap = mem_mode in ("ram_ssd", "ssd_only") and self._sm_bool("model.use_mmap", True)
         use_mlock = mem_mode == "full_ram"
 
         self._sm.set("model.path", path)
+        if self.ctx_spin.value() != self._sm_int("model.n_ctx", self.ctx_spin.value()):
+            # A size chosen by hand is kept the next time the app tunes itself.
+            self._sm.set("model.auto_ctx", False)
         self._sm.set("model.n_ctx", self.ctx_spin.value())
         self._sm.set("model.n_threads", self.threads_spin.value())
         self._sm.set("model.n_gpu_layers", self.gpu_spin.value())
@@ -571,11 +598,13 @@ class SettingsDialog(QDialog):
                 n_threads=self.threads_spin.value(),
                 n_gpu_layers=self.gpu_spin.value(),
                 n_batch=self._sm_int("model.n_batch", 512),
+                n_threads_batch=self._sm_int("model.n_threads_batch", 0),
                 use_mmap=use_mmap,
                 use_mlock=use_mlock,
                 flash_attn=self._sm_bool("model.flash_attn", False),
                 type_k=self._sm_int("model.type_k", 1),
                 type_v=self._sm_int("model.type_v", 1),
+                shared_gpu=self._sm_bool("model.shared_gpu", False),
             )
             if isinstance(worker, QThread):
                 self._load_worker = worker
@@ -632,7 +661,7 @@ class SettingsDialog(QDialog):
         fl = QFormLayout(grp)
 
         self.api_enabled = QCheckBox("Enable OpenAI-compatible API")
-        self.api_enabled.setChecked(self._sm_bool("api_server.enabled", True))
+        self.api_enabled.setChecked(self._sm_bool("api_server.enabled", False))
         fl.addRow(self.api_enabled)
 
         self.api_port = QSpinBox()
@@ -662,7 +691,7 @@ class SettingsDialog(QDialog):
         test_row.addWidget(self._api_test_status, 1)
         layout.addLayout(test_row)
 
-        integ_grp = QGroupBox("Works with Nexus — Copy Tool Config")
+        integ_grp = QGroupBox("Use MiniKeep from other tools")
         il = QHBoxLayout(integ_grp)
         for tool_key, label in [
             ("continue", "Copy Continue.dev"),
@@ -720,7 +749,7 @@ class SettingsDialog(QDialog):
                 {
                     "models": [
                         {
-                            "title": "Nexus Local",
+                            "title": "MiniKeep Local",
                             "provider": "openai",
                             "model": "nexus-local",
                             "apiBase": base,
@@ -769,7 +798,7 @@ class SettingsDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
 
         hint = QLabel(
-            "Connect Nexus to local folders, GitHub, or other desktop tools via MCP servers."
+            "Connect MiniKeep to local folders, GitHub, or other desktop tools via MCP servers."
         )
         hint.setProperty("class", "muted")
         hint.setWordWrap(True)
@@ -955,7 +984,10 @@ class SettingsDialog(QDialog):
         layout.addWidget(proactive_grp)
 
         layout.addStretch()
-        self.tabs.addTab(w, "Appearance")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(w)
+        self.tabs.addTab(scroll, "Appearance")
 
     def _on_theme_selected(self, _idx: int):
         mode = self.theme_combo.currentData() or "dark"
@@ -1019,7 +1051,7 @@ class SettingsDialog(QDialog):
         adv_l.setContentsMargins(0, 0, 0, 0)
         adv_l.setSpacing(12)
 
-        gpu_grp = QGroupBox("GPU & Acceleration")
+        gpu_grp = QGroupBox("GPU && Acceleration")
         gl = QFormLayout(gpu_grp)
 
         self.backend_combo = QComboBox()
@@ -1049,7 +1081,6 @@ class SettingsDialog(QDialog):
         self.kv_precision_combo = QComboBox()
         self.kv_precision_combo.addItem("F16 - full precision (default)", 1)
         self.kv_precision_combo.addItem("Q8_0 - ~50% less VRAM (recommended)", 8)
-        self.kv_precision_combo.addItem("Q4_0 - ~75% less VRAM", 2)
         saved_type_k = self._sm_int("model.type_k", 1)
         for i in range(self.kv_precision_combo.count()):
             if self.kv_precision_combo.itemData(i) == saved_type_k:
@@ -1183,6 +1214,7 @@ class SettingsDialog(QDialog):
                 self.kv_precision_combo.setCurrentIndex(i)
                 break
 
+        self._sm.set("model.auto_ctx", True)
         self._sm.set("model.n_ctx", result.n_ctx)
         self._sm.set("model.n_threads", result.n_threads)
         self._sm.set("model.n_batch", result.n_batch)
@@ -1190,12 +1222,14 @@ class SettingsDialog(QDialog):
         self._sm.set("model.type_k", result.type_k)
         self._sm.set("model.type_v", result.type_v)
         self._sm.set("model.flash_attn", result.flash_attn)
+        self._sm.set("model.use_mmap", result.use_mmap)
+        self._sm.set("model.shared_gpu", result.shared_gpu)
         self._sm.set("model.backend", result.backend)
         self._sm.set("model.auto_gpu_layers", True)
         self._sm.set("model.auto_threads", True)
         self._sm.set("auto_configured", True)
 
-        kv_labels = {1: "F16", 8: "Q8_0 (-50% VRAM)", 2: "Q4_0 (-75% VRAM)"}
+        kv_labels = {1: "F16", 8: "Q8_0 (-50% VRAM)"}
         explanation = "\n".join(result.explanation) if result.explanation else ""
         self._set_auto_status(
             f"Auto-configured for {result.backend.upper()}"
@@ -1468,71 +1502,71 @@ class SettingsDialog(QDialog):
         lyt.setSpacing(12)
 
         info = QLabel(
-            "Local embedding model used for document search (RAG). "
-            "Sentence-transformers is recommended for best quality."
+            "Your files are always searched by the words in them. Search by meaning also finds "
+            "text that says the same thing in other words: \"holiday\" finds \"annual leave\".\n\n"
+            f"It needs one download of {embedding_engine.MODEL_MB} MB from huggingface.co. "
+            "After that it runs on this PC, and neither your files nor your questions leave it. "
+            "It works best in English."
         )
         info.setWordWrap(True)
         info.setProperty("class", "muted")
         lyt.addWidget(info)
 
-        grp = QGroupBox("Embedding Model")
-        grp_lyt = QVBoxLayout(grp)
-
-        model_row = QHBoxLayout()
-        model_row.addWidget(QLabel("Model:"))
-        self._embed_combo = QComboBox()
-        self._embed_combo.addItems([
-            "all-MiniLM-L6-v2 (recommended, ~80MB)",
-            "all-mpnet-base-v2 (higher quality, ~420MB)",
-            "paraphrase-MiniLM-L3-v2 (fastest, ~60MB)",
-            "TF-IDF (no download, keyword-only fallback)",
-        ])
-        saved = self._sm_str("embedding_model", "all-MiniLM-L6-v2")
-        for i in range(self._embed_combo.count()):
-            if saved in self._embed_combo.itemText(i):
-                self._embed_combo.setCurrentIndex(i)
-                break
-        model_row.addWidget(self._embed_combo, 1)
-        grp_lyt.addLayout(model_row)
-
-        self._embed_status = QLabel("")
-        self._embed_status.setProperty("class", "muted")
-        grp_lyt.addWidget(self._embed_status)
-
-        btn_row = QHBoxLayout()
-        btn_install = QPushButton("Install / Verify")
-        btn_save_embed = QPushButton("Save")
-        btn_row.addWidget(btn_install)
-        btn_row.addWidget(btn_save_embed)
-        btn_row.addStretch()
-        grp_lyt.addLayout(btn_row)
-        lyt.addWidget(grp)
+        row = QHBoxLayout()
+        self._search_btn = QPushButton()
+        self._search_btn.setAccessibleName("Download or remove search by meaning")
+        self._search_btn.clicked.connect(self._toggle_search_model)
+        row.addWidget(self._search_btn)
+        row.addStretch()
+        lyt.addLayout(row)
+        self._search_status = QLabel()
+        self._search_status.setWordWrap(True)
+        lyt.addWidget(self._search_status)
         lyt.addStretch()
+        self._show_search_state()
+        self.tabs.addTab(w, "File Search")
 
-        def install_model():
-            if self._embed_worker and self._embed_worker.isRunning():
-                return
-            model_id = self._embed_combo.currentText().split(" ")[0]
-            self._embed_status.setText(f"Installing {model_id}...")
-            self._embed_worker = _EmbedInstallWorker(model_id, self)
-            self._embed_worker.done.connect(
-                lambda msg, ok: (
-                    self._embed_status.setText(msg),
-                    self._embed_status.setProperty("class", "status-ok" if ok else "status-err"),
-                    self._embed_status.style().unpolish(self._embed_status),
-                    self._embed_status.style().polish(self._embed_status),
-                )
-            )
-            self._embed_worker.start()
+    def _show_search_state(self, note: str = ""):
+        installed = embedding_engine.is_installed()
+        self._search_btn.setText("Remove" if installed else f"Download ({embedding_engine.MODEL_MB} MB)")
+        self._search_status.setText(note or (
+            "Search by meaning is on." if installed else "Search by meaning is off. Files are searched by words."))
 
-        def save_embed():
-            model_id = self._embed_combo.currentText().split(" ")[0]
-            self._sm.set("embedding_model", model_id)
-            self._embed_status.setText("Saved. Restart to apply.")
+    def _toggle_search_model(self):
+        if self._search_worker:
+            self._search_worker.stop()
+            return
+        if embedding_engine.is_installed():
+            embedding_engine.remove()
+            self._show_search_state()
+            return
+        self._search_worker = DownloadWorker(
+            embedding_engine.MODEL_URL, str(embedding_engine.model_path()) + ".new")
+        self._search_worker.progress.connect(
+            lambda pct, detail: self._search_status.setText(f"Downloading: {pct}%  {detail}"))
+        self._search_worker.finished.connect(self._on_search_downloaded)
+        self._search_worker.error.connect(self._on_search_failed)
+        self._search_btn.setText("Cancel")
+        self._search_worker.start()
 
-        btn_install.clicked.connect(install_model)
-        btn_save_embed.clicked.connect(save_embed)
-        self.tabs.addTab(w, "Embeddings")
+    def _on_search_downloaded(self, path: str):
+        self._search_worker = None
+        if embedding_engine.install(Path(path)):
+            self._show_search_state(
+                "Search by meaning is on. Open the Files tab and press Update Index to prepare your files.")
+        else:
+            self._show_search_state("The download was damaged and has been deleted. Please try again.")
+
+    def _on_search_failed(self, message: str):
+        self._search_worker = None
+        self._show_search_state(
+            "Download cancelled." if message == "Cancelled" else f"The download failed: {message}")
+
+    def done(self, result: int):
+        if self._search_worker:
+            self._search_worker.stop()
+            self._search_worker.wait(5000)
+        super().done(result)
 
     def _on_export_vault(self):
         from backend.vault_exporter import VaultExporter
@@ -1597,6 +1631,15 @@ class SettingsDialog(QDialog):
             lyt = QVBoxLayout(w)
             lyt.addWidget(QLabel("Agent not available - load a model first."))
         self.tabs.addTab(w, "Agent")
+
+        self.tabs.addTab(VoicePanel(self._sm), "Voice")
+        self.tabs.addTab(PrivacyPanel(self._sm), "Privacy")
+
+        changes = QWidget()
+        layout = QVBoxLayout(changes)
+        layout.addWidget(ChangelogPanel(), 1)
+        layout.addWidget(FoldersPanel(self._sm))
+        self.tabs.addTab(changes, "Agent Changes")
 
     def _build_persona_tab(self):
         pw = QWidget()

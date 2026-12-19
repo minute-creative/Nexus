@@ -37,7 +37,7 @@ class MemoryExtractor:
         prompt = EXTRACTION_PROMPT.format(conversation=convo_text)
 
         try:
-            result = model_manager.complete(
+            result = model_manager.complete_background(
                 [{"role": "user", "content": prompt}],
                 {"max_tokens": 512, "temperature": 0.1},
             )

@@ -16,6 +16,17 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from backend import agent_changelog, file_access
+
+_settings = None
+
+
+def configure(settings_manager) -> None:
+    """Give the tools the app settings: folder permissions and compliance mode."""
+    global _settings
+    _settings = settings_manager
+    file_access.configure(settings_manager)
+
 
 # ── Tool registry ─────────────────────────────────────────────────────────────
 
@@ -68,6 +79,8 @@ def execute_tool(name: str, args: dict) -> str:
 )
 def read_file(path: str) -> str:
     p = Path(path).expanduser()
+    if not file_access.can_read(p):
+        return file_access.denied_message(path, "read")
     if not p.exists():
         return f"File not found: {path}"
     if p.stat().st_size > 10_240:
@@ -77,21 +90,24 @@ def read_file(path: str) -> str:
 
 @_tool(
     "write_file",
-    "Write text to a file, creating it if needed.",
+    "Write text to a file, creating it if needed. Replaces the whole file. "
+    "The change is recorded so the user can review and undo it.",
     {
         "type": "object",
         "properties": {
             "path": {"type": "string"},
             "content": {"type": "string"},
+            "reason": {"type": "string", "description": "One short sentence: why this change is needed"},
         },
         "required": ["path", "content"],
     },
 )
-def write_file(path: str, content: str) -> str:
+def write_file(path: str, content: str, reason: str = "") -> str:
     p = Path(path).expanduser()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content, encoding="utf-8")
-    return f"Written {len(content)} chars to {path}"
+    if not file_access.can_edit(p):
+        return file_access.denied_message(path, "change")
+    change = agent_changelog.shared().write_file(p, content.encode("utf-8"), reason)
+    return f"{change['action']} {path} (+{change['added']} -{change['removed']} lines)"
 
 
 @_tool(
@@ -108,6 +124,8 @@ def write_file(path: str, content: str) -> str:
 )
 def list_directory(path: str, pattern: str = "*") -> str:
     p = Path(path).expanduser()
+    if not file_access.can_read(p):
+        return file_access.denied_message(path, "list")
     if not p.is_dir():
         return f"Not a directory: {path}"
     items = sorted(p.glob(pattern))
@@ -135,13 +153,15 @@ def list_directory(path: str, pattern: str = "*") -> str:
 )
 def search_files(folder: str, pattern: str, file_glob: str = "*") -> str:
     root = Path(folder).expanduser()
+    if not file_access.can_read(root):
+        return file_access.denied_message(folder, "search")
     hits = []
     try:
         regex = re.compile(pattern, re.IGNORECASE)
     except re.error as e:
         return f"Invalid regex: {e}"
     for f in root.rglob(file_glob):
-        if not f.is_file():
+        if not f.is_file() or not file_access.can_read(f):
             continue
         try:
             for i, line in enumerate(
@@ -226,6 +246,11 @@ def calculator(expression: str) -> str:
     },
 )
 def web_search(query: str, num_results: int = 5) -> str:
+    from backend.compliance import is_enabled
+    if is_enabled(_settings):
+        return "Web search is off because Compliance Mode is on."
+    if _settings is not None and _settings.get("agent.web_search", False) is not True:
+        return "Web search is off. The user can turn it on in Settings, Privacy."
     num_results = max(1, min(10, int(num_results)))
     result = _search_ddg_html(query, num_results)
     if result:
@@ -341,7 +366,7 @@ def generate_nexus_module(description: str, category: str, filename: str) -> str
         index_nexus_source,
         build_generation_prompt,
         validate_generated_code,
-        save_generated_module,
+        module_path,
         _strip_markdown_fences,
     )
     from backend import _shared_model_manager as mm
@@ -371,7 +396,9 @@ def generate_nexus_module(description: str, category: str, filename: str) -> str
                 )
                 return
 
-            path = save_generated_module(code, filename, category)
+            path = module_path(filename, category)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            agent_changelog.shared().write_file(path, code.encode("utf-8"), description)
             warnings = ""
             if vr["issues"]:
                 warnings = "\nWarnings: " + "; ".join(vr["issues"][:5])

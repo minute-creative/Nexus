@@ -185,7 +185,7 @@ jobs:
 
       - name: Install audio / transcription dependencies
         run: |
-          pip install faster-whisper sounddevice soundfile
+          pip install faster-whisper "av<19" openvino==2026.5.1 openvino-tokenizers==2026.5.1.0 sounddevice soundfile
         shell: cmd
 
       - name: Install Playwright Chromium
@@ -249,6 +249,8 @@ jobs:
             --collect-all PySide6 ^
             --collect-all faster_whisper ^
             --collect-all ctranslate2 ^
+            --collect-all openvino ^
+            --collect-all openvino_tokenizers ^
             --collect-all sounddevice ^
             --collect-all soundfile ^
             --collect-binaries llama_cpp ^

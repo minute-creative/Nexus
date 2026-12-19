@@ -81,7 +81,9 @@ class _NavButton(QPushButton):
         self._icon_kind = icon_kind
         self._base_label = label
         self.setProperty("class", "nav-item")
-        self.setIcon(_vector_icon(icon_kind, "#a1a1aa"))
+        self.setIcon(_vector_icon(icon_kind, "#8B90A6"))
+        self.toggled.connect(
+            lambda on: self.setIcon(_vector_icon(icon_kind, "#FFFFFF" if on else "#8B90A6")))
         self.setIconSize(QSize(16, 16))
         self.setToolTip(tooltip)
         self.setAccessibleName(label)
@@ -96,9 +98,6 @@ class _NavButton(QPushButton):
             "background:#ef4444;color:#ffffff;font-size:10px;font-weight:700;"
             "border-radius:8px;padding:0 4px;"
         )
-
-    def set_icon_color(self, color: str):
-        self.setIcon(_vector_icon(self._icon_kind, color))
 
     def set_badge_count(self, count: int):
         if count > 0:
@@ -135,7 +134,9 @@ class Sidebar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(286)
+        self.setFixedWidth(268)
+        self.setProperty("class", "sidebar")
+        self.setAttribute(Qt.WA_StyledBackground)
         self._conversations = []
         self._simple_mode = True
         self._setup_ui()
@@ -149,33 +150,8 @@ class Sidebar(QWidget):
         nav_box = QWidget()
         nav_box.setProperty("class", "rail")
         nav_outer = QVBoxLayout(nav_box)
-        nav_outer.setContentsMargins(10, 10, 10, 8)
+        nav_outer.setContentsMargins(12, 12, 12, 4)
         nav_outer.setSpacing(8)
-
-        # MiniKeep.ai Brand Row
-        from ui.app_icon import create_pixmap
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(2, 0, 2, 2)
-        brand_row.setSpacing(8)
-        brand_logo = QLabel()
-        brand_logo.setPixmap(create_pixmap(24))
-        brand_logo.setFixedSize(24, 24)
-        brand_row.addWidget(brand_logo)
-        brand_name = QLabel("MiniKeep<span style='color:#8B5CF6;'>.ai</span>")
-        brand_name.setTextFormat(Qt.RichText)
-        brand_name.setStyleSheet("font-size: 15px; font-weight: 700; letter-spacing: -0.03em; background: transparent;")
-        brand_row.addWidget(brand_name)
-        brand_row.addStretch()
-        nav_outer.addLayout(brand_row)
-
-        self._btn_new_chat = QPushButton("+ New Chat")
-        self._btn_new_chat.setProperty("class", "primary")
-        self._btn_new_chat.setFixedHeight(36)
-        self._btn_new_chat.setToolTip("Start a new conversation (Ctrl+N)")
-        self._btn_new_chat.setAccessibleName("Start a new conversation")
-        self._btn_new_chat.setCursor(Qt.PointingHandCursor)
-        self._btn_new_chat.clicked.connect(self.new_chat_requested)
-        nav_outer.addWidget(self._btn_new_chat)
 
         nav_grid = QGridLayout()
         nav_grid.setContentsMargins(0, 0, 0, 0)
@@ -199,11 +175,16 @@ class Sidebar(QWidget):
         nav_grid.addWidget(self._nav_settings, 1, 1)
         nav_outer.addLayout(nav_grid)
 
-        root.addWidget(nav_box)
+        self._btn_new_chat = QPushButton("+  New Chat")
+        self._btn_new_chat.setProperty("class", "primary")
+        self._btn_new_chat.setFixedHeight(36)
+        self._btn_new_chat.setToolTip("Start a new conversation (Ctrl+N)")
+        self._btn_new_chat.setAccessibleName("Start a new conversation")
+        self._btn_new_chat.setCursor(Qt.PointingHandCursor)
+        self._btn_new_chat.clicked.connect(self.new_chat_requested)
+        nav_outer.addWidget(self._btn_new_chat)
 
-        sep = QFrame()
-        sep.setFrameShape(QFrame.HLine)
-        root.addWidget(sep)
+        root.addWidget(nav_box)
 
         # Stacked content area
         self._pages = QStackedWidget()
@@ -219,15 +200,8 @@ class Sidebar(QWidget):
     def _build_chat_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(6)
-
-        hdr = QHBoxLayout()
-        title = QLabel("Conversations")
-        title.setProperty("class", "subheading")
-        hdr.addWidget(title)
-        hdr.addStretch()
-        layout.addLayout(hdr)
+        layout.setContentsMargins(12, 4, 12, 12)
+        layout.setSpacing(8)
 
         self.project_filter = QComboBox()
         self.project_filter.setFixedHeight(30)
@@ -293,10 +267,6 @@ class Sidebar(QWidget):
 
         self.branch_section.setVisible(False)
         layout.addWidget(self.branch_section)
-
-        sep2 = QFrame()
-        sep2.setFrameShape(QFrame.HLine)
-        layout.addWidget(sep2)
 
         self.model_label = QLabel("No model loaded")
         self.model_label.setProperty("class", "muted")
@@ -495,6 +465,7 @@ class Sidebar(QWidget):
             if self.project_filter.itemData(i) == current_data:
                 self.project_filter.setCurrentIndex(i)
                 break
+        self.project_filter.setVisible(bool(projects))
         self.project_filter.blockSignals(False)
 
         self.project_list.clear()

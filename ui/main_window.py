@@ -1,9 +1,10 @@
+import copy
 from pathlib import Path
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout,
     QStatusBar, QInputDialog, QMessageBox, QFileDialog,
-    QMenu, QComboBox, QLabel,
+    QMenu, QLabel,
 )
 from PySide6.QtCore import Qt, QTimer, QByteArray, Signal
 from PySide6.QtGui import QKeySequence, QAction, QShortcut
@@ -54,15 +55,17 @@ from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSIO
 from ui.batch_panel import BatchPanel
 from ui.scheduler_panel import SchedulerPanel
 from ui.finetune_panel import FinetunePanel
-from ui.model_marketplace import ModelMarketplace
 from ui.branch_visualizer import BranchVisualizer
 from ui.agent_panel import AgentPanel
-from backend.code_sandbox import run_code, format_result
 from backend.function_registry import FunctionRegistry
 from backend.team_config import TeamConfigManager
+from backend import tool_executor
+from backend.persona_engine import should_extract
 from backend.active_window import ActiveWindowWatcher
 from backend.audit_log import AuditLog
 from backend.computer_use import ComputerUseRunner, ComputerUseWorker
+
+_SHORTCUT_HINT = "Ctrl+K  Search chats     Ctrl+/  Commands     Ctrl+N  New chat"
 
 
 class MainWindow(QMainWindow):
@@ -77,6 +80,7 @@ class MainWindow(QMainWindow):
         self._mcpm = mcp_manager
         self._pm = project_manager
         self._conv = None
+        self._untouched_chat = None
         self._browser_window = None
         self._all_convs = {}
         self._current_project_id = ""
@@ -103,6 +107,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self._apply_theme()
         self._build_menu()
+        tool_executor.configure(self._sm)
         self._agent_runner = AgentRunner(self._mm, self._sm)
         self._auto_mgr = AutomationManager()
         self._setup_ui()
@@ -157,6 +162,7 @@ class MainWindow(QMainWindow):
         self._sync_manager.status_changed.connect(self._sync_dot.set_status)
         self.chat.set_memory_vault(self._memory_vault)
         self.chat.conversation_finished.connect(self._on_conversation_finished)
+        self.chat.conversation_changed.connect(self._save_chat)
         self.memories_pending.connect(lambda n: self.sidebar.set_badge("memory", n))
         self.chat.memories_pending.connect(self.memories_pending.emit)
         if hasattr(self._memory_vault, "pending_count"):
@@ -226,7 +232,7 @@ class MainWindow(QMainWindow):
         self._new_chat()
         welcome = (
             "Hi! I'm MiniKeep.ai \u2014 your private, offline AI workstation.\n\n"
-            "Everything runs locally on your device. No data leaves your machine, ever.\n\n"
+            "The AI runs on this PC, and your chats and files stay here. Settings, Privacy lists everything that can go online.\n\n"
             "Here's what I can do:\n"
             "\u2022 **Answer questions** \u2014 just type anything\n"
             "\u2022 **Alt+Space** \u2014 open me from anywhere on your desktop\n"
@@ -266,6 +272,8 @@ class MainWindow(QMainWindow):
             app.setStyleSheet(qss)
         else:
             self.setStyleSheet(qss)
+        if hasattr(self, "chat"):
+            self.chat.refresh_theme()
 
     def _toggle_theme(self):
         current = self._sm.get("appearance.theme", "dark")
@@ -354,12 +362,13 @@ class MainWindow(QMainWindow):
 
         project_menu = mb.addMenu("Project")
         self._add_action(project_menu, "New Project…", "", self._new_project)
-        self._add_action(project_menu, "Project Settings…", "", self._open_project_panel)
+        self._add_action(project_menu, "Project Settings…", "Ctrl+Shift+P", self._open_project_panel)
         project_menu.addSeparator()
         self._add_action(project_menu, "Add Chat to Project…", "", self._add_to_project)
 
         tools_menu = mb.addMenu("Tools")
         self._add_action(tools_menu, "Agent…", "Ctrl+Shift+A", self._open_agent_tab)
+        self._add_action(tools_menu, "Agent Changes…", "", lambda: self._open_settings_tab("Agent Changes"))
         self._add_action(tools_menu, "Files & RAG…", "Ctrl+Shift+F", self._open_files_tab)
         self._add_action(tools_menu, "Memory Vault…", "Ctrl+Shift+M", self._open_memory_tab)
         self._add_action(tools_menu, "Sync Settings…", "", self._open_sync_tab)
@@ -380,13 +389,13 @@ class MainWindow(QMainWindow):
         )
         tools_menu.addAction(self._simple_mode_action)
         tools_menu.addSeparator()
-        self._add_action(tools_menu, "Batch Processor…", "Ctrl+Shift+P", self._open_batch_tab)
+        self._add_action(tools_menu, "Batch Processor…", "", self._open_batch_tab)
         self._add_action(tools_menu, "Scheduled Tasks…", "Ctrl+Shift+T", self._open_scheduler_tab)
         self._add_action(tools_menu, "Fine-tune Model (LoRA)…", "Ctrl+Shift+L", self._open_finetune_tab)
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Self-Dev Code Generator…", "Ctrl+Shift+G", self._open_codegen_panel)
         tools_menu.addSeparator()
-        self._add_action(tools_menu, "Model Marketplace…", "Ctrl+Shift+W", self._open_marketplace)
+        self._add_action(tools_menu, "Download Models…", "Ctrl+Shift+W", self._open_download)
         self._add_action(tools_menu, "Branch Tree…", "Ctrl+Shift+B", self._open_branch_tree)
         self._add_action(tools_menu, "Team Config…", "", self._open_team_config)
         self._web_ui_action = QAction("Local Web UI", self)
@@ -442,12 +451,6 @@ class MainWindow(QMainWindow):
         self._canvas_panel.closed.connect(lambda: self._canvas_panel.setVisible(False))
         layout.addWidget(self._canvas_panel)
 
-        # Model marketplace panel (hidden by default)
-        self._marketplace_panel = ModelMarketplace()
-        self._marketplace_panel.setVisible(False)
-        self._marketplace_panel.download_started.connect(self._on_marketplace_download)
-        layout.addWidget(self._marketplace_panel)
-
         # Agent panel (hidden by default)
         self._agent_panel_widget = AgentPanel(self._agent_runner, self._auto_mgr)
         self._agent_panel_widget.setVisible(False)
@@ -457,26 +460,11 @@ class MainWindow(QMainWindow):
         self.status = QStatusBar()
         self.setStatusBar(self.status)
 
-        # Offline / local badge (always green when model loaded — differentiator vs cloud AI)
-        self._offline_badge = QLabel("Local")
-        self._offline_badge.setProperty("class", "status-ok")
-        self._offline_badge.setToolTip("Model running locally — no internet required")
-        self._offline_badge.setVisible(False)
-        self.status.addPermanentWidget(self._offline_badge)
-
         # Rich model indicator: name · size · t/s
         self._model_indicator = QLabel()
         self._model_indicator.setProperty("class", "muted")
         self._model_indicator.setVisible(False)
         self.status.addPermanentWidget(self._model_indicator)
-
-        # Model quick-switcher
-        self._model_combo = QComboBox()
-        self._model_combo.setFixedWidth(200)
-        self._model_combo.setToolTip("Quick-switch model")
-        self._model_combo.setAccessibleName("Quick switch active AI model")
-        self._model_combo.currentTextChanged.connect(self._quick_switch_model)
-        self.status.addPermanentWidget(self._model_combo)
 
         # Sync status dot in status bar (signal connected after sync_manager is created)
         self._sync_dot = SyncStatusWidget()
@@ -486,14 +474,13 @@ class MainWindow(QMainWindow):
         # Profile switcher added after profile_manager is ready (see __init__)
         self._profile_switcher = None
 
-        self._refresh_model_combo()
         self._update_status()
 
         # Sidebar signals
         self._pending_settings_section = ""
         self.sidebar.new_chat_requested.connect(self._new_chat)
         self.sidebar.conversation_selected.connect(self._load_conversation)
-        self.sidebar.conversation_deleted.connect(self._delete_conversation)
+        self.sidebar.conversation_deleted.connect(self._confirm_delete)
         self.sidebar.settings_section_requested.connect(self._set_pending_settings_section)
         self.sidebar.settings_requested.connect(self._open_settings)
         self.sidebar.download_requested.connect(self._open_download)
@@ -518,7 +505,7 @@ class MainWindow(QMainWindow):
         self.sidebar.btn_update.clicked.connect(self._on_update_button)
         self.sidebar.folder_changed.connect(self._on_folder_changed)
 
-        self.chat.btn_browser.clicked.connect(self._open_browser)
+        self.chat.browser_requested.connect(self._open_browser)
         self.chat.title_changed.connect(self._on_title_changed)
         self.chat.thinking_bar.model_switch_requested.connect(self._on_picker_model_switch)
         self.chat.generation_state_changed.connect(
@@ -531,9 +518,7 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._close_current_chat)
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._open_download)
-        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self._open_search)
         QShortcut(QKeySequence("Escape"), self).activated.connect(self._on_escape)
-        QShortcut(QKeySequence("Ctrl+Slash"), self).activated.connect(self._open_command_palette)
         # _screen_capture and _quick_bar created after _setup_shortcuts; use lambdas with hasattr guards
         QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(
             lambda: self._screen_capture.start() if hasattr(self, '_screen_capture') else None)
@@ -556,12 +541,11 @@ class MainWindow(QMainWindow):
             tps_str = ""
             if hasattr(self, "_last_tps") and self._last_tps > 0:
                 tps_str = f" · {self._last_tps:.0f} t/s"
-            self.status.showMessage(f"Model: {name}")
+            self.status.showMessage(_SHORTCUT_HINT)
             self.sidebar.set_model_label(f"● {name}")
             self.chat.thinking_bar.set_model(name)
             self._model_indicator.setText(f"{name}{size_str}{tps_str}")
             self._model_indicator.setVisible(True)
-            self._offline_badge.setVisible(True)
             if hasattr(self, '_tray'):
                 self._tray.set_status(f"Model: {name}")
         else:
@@ -571,10 +555,8 @@ class MainWindow(QMainWindow):
             self.sidebar.set_model_label("No model loaded")
             self.chat.thinking_bar.set_model("")
             self._model_indicator.setVisible(False)
-            self._offline_badge.setVisible(False)
             if hasattr(self, '_tray'):
                 self._tray.set_status("No model loaded")
-        self._refresh_model_combo()
         self._sync_picker_models()
 
     def _on_tps_updated(self, tps: float):
@@ -677,9 +659,12 @@ class MainWindow(QMainWindow):
                             sm.set("model.n_gpu_layers", result.n_gpu_layers)
                             sm.set("model.type_k", result.type_k)
                             sm.set("model.type_v", result.type_v)
-                        sm.set("model.n_ctx", result.n_ctx)
+                        if sm.get("model.auto_ctx", True):
+                            sm.set("model.n_ctx", result.n_ctx)
                         sm.set("model.n_batch", result.n_batch)
                         sm.set("model.flash_attn", result.flash_attn)
+                        sm.set("model.use_mmap", result.use_mmap)
+                        sm.set("model.shared_gpu", result.shared_gpu)
                     except Exception:
                         pass
                     self_.tuned.emit()
@@ -714,7 +699,8 @@ class MainWindow(QMainWindow):
             n_gpu_layers=self._sm.get("model.n_gpu_layers", 0),
             n_batch=self._sm.get("model.n_batch", 512),
             n_threads_batch=self._sm.get("model.n_threads_batch", 0),
-            use_mmap=True, use_mlock=False,
+            use_mmap=self._sm.get("model.use_mmap", True), use_mlock=False,
+            shared_gpu=self._sm.get("model.shared_gpu", False),
             flash_attn=self._sm.get("model.flash_attn", False),
             type_k=self._sm.get("model.type_k", 1),
             type_v=self._sm.get("model.type_v", 1),
@@ -755,11 +741,9 @@ class MainWindow(QMainWindow):
                 dlg.setIcon(QMessageBox.Warning)
                 dlg.setText(msg)
                 dlg.setInformativeText(
-                    "Nexus prevented a crash by detecting low memory before loading.\n\n"
-                    "Options:\n"
-                    "• Reduce context window in Settings → Model\n"
-                    "• Try a smaller model (Q4 or fewer parameters)\n"
-                    "• Close other applications to free RAM"
+                    "Nothing was loaded, so your PC stays responsive.\n\n"
+                    "• Close other apps, then load the model again\n"
+                    "• Or choose a smaller model under Models"
                 )
                 dlg.exec()
             else:
@@ -788,29 +772,6 @@ class MainWindow(QMainWindow):
                 )
         QTimer.singleShot(60_000, _check_timeout)
 
-    def _refresh_model_combo(self):
-        self._model_combo.blockSignals(True)
-        self._model_combo.clear()
-        candidates = self._scan_model_paths()
-        cur = self._sm.get("model.path", "")
-        self._model_combo.addItem("— select model —")
-        for p in candidates:
-            self._model_combo.addItem(p.stem, str(p))
-        if cur:
-            idx = self._model_combo.findData(cur)
-            if idx >= 0:
-                self._model_combo.setCurrentIndex(idx)
-        self._model_combo.blockSignals(False)
-
-    def _quick_switch_model(self, text: str):
-        if text == "— select model —":
-            return
-        idx = self._model_combo.currentIndex()
-        path = self._model_combo.itemData(idx)
-        if not path or path == self._sm.get("model.path", ""):
-            return
-        self._load_model_with_autotune(path)
-
     # ── Conversations ─────────────────────────────────────────────────────────
 
     def _load_all_conversations(self):
@@ -830,8 +791,16 @@ class MainWindow(QMainWindow):
             filtered = list(self._all_convs.values())
         self.sidebar.load_conversations(filtered)
 
+    def _drop_if_empty(self) -> bool:
+        """Forget the open chat if it is exactly as _new_chat made it."""
+        conv = self._conv
+        if conv != self._untouched_chat or self.chat._turn is not None:
+            return False
+        self._all_convs.pop(conv["id"], None)
+        return True
+
     def _new_chat(self):
-        if self._conv:
+        if self._conv and not self._drop_if_empty():
             self._save_current()
         conv = self._sm.new_conversation()
         # Apply system prompt (project instructions → default)
@@ -848,6 +817,7 @@ class MainWindow(QMainWindow):
             conv["branches"]["main"]["messages"] = [{"role": "system", "content": sys_prompt}]
 
         self._conv = conv
+        self._untouched_chat = copy.deepcopy(conv)
         self._all_convs[conv["id"]] = conv
         self._apply_project_filter()
         self.chat.set_conversation(conv)
@@ -861,15 +831,30 @@ class MainWindow(QMainWindow):
     def _load_conversation(self, conv_id: str):
         if self._conv and self._conv["id"] == conv_id:
             return
-        if self._conv:
+        if self._conv and self._drop_if_empty():
+            self._apply_project_filter()
+        elif self._conv:
             self._save_current()
             self.chat.save_kv_before_switch()
         conv = self._all_convs.get(conv_id)
         if not conv:
             return
         self._conv = conv
+        self.sidebar.select_conversation(conv_id)
         self.chat.set_conversation(conv)
         self.sidebar.refresh_branches(conv)
+
+    def _confirm_delete(self, conv_id: str):
+        title = self._all_convs.get(conv_id, {}).get("title", "this chat")
+        box = QMessageBox(QMessageBox.Question, "Delete chat?",
+                          f'"{title}" will be deleted from this computer. This cannot be undone.',
+                          QMessageBox.Cancel, self)
+        box.setTextFormat(Qt.PlainText)
+        delete = box.addButton("Delete", QMessageBox.DestructiveRole)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is delete:
+            self._delete_conversation(conv_id)
 
     def _delete_conversation(self, conv_id: str):
         self._sm.delete_conversation(conv_id)
@@ -881,11 +866,11 @@ class MainWindow(QMainWindow):
 
     def _close_current_chat(self):
         if self._conv:
-            self._delete_conversation(self._conv["id"])
+            self._new_chat()
 
     def _on_escape(self):
         """Escape stops generation if running, otherwise clears the input."""
-        if self.chat._worker and self.chat._worker.isRunning():
+        if self.chat._turn:
             self.chat._stop()
         else:
             self.chat.input.clear()
@@ -1071,14 +1056,21 @@ class MainWindow(QMainWindow):
         self._open_settings_tab("Sync")
 
     def _open_compare(self):
-        paths = self._mm.available_models() if hasattr(self._mm, "available_models") else []
-        if not paths:
-            paths = [self._mm.current_model_path] if getattr(self._mm, "current_model_path", None) else []
-        if self._compare_window is None or not self._compare_window.isVisible():
-            self._compare_window = CompareWindow(self._mm, paths, self)
+        paths = self._scan_model_paths()
+        if self._compare_window is None:
+            self._compare_window = CompareWindow(self._mm, paths, self, settings_manager=self._sm)
+            self._compare_window.running_changed.connect(self._on_compare_running)
+        else:
+            self._compare_window.set_models(paths)
         self._compare_window.show()
         self._compare_window.raise_()
         self._compare_window.activateWindow()
+
+    def _on_compare_running(self, running: bool):
+        self.chat.setEnabled(not running)
+        self.status.showMessage(
+            "Comparing models. The chat is paused until your model is back." if running else "", 0)
+        self._update_status()
 
     def _toggle_sidebar_mode(self, checked: bool):
         self._sidebar_mode = checked
@@ -1340,7 +1332,7 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
             self._sm.set("model.last_used", used_map)
-            self._refresh_model_combo()
+            self._sync_picker_models()
 
     # ── Drag-and-drop ─────────────────────────────────────────────────────────
 
@@ -1375,33 +1367,43 @@ class MainWindow(QMainWindow):
         label = PATTERN_LABELS.get(pattern, "content")
         action = suggest_action(pattern)
         self._tray.showMessage(
-            f"Nexus noticed a {label}",
+            f"MiniKeep noticed a {label}",
             action,
             timeout=4000,
         )
 
     # ── Memory & sync ────────────────────────────────────────────────────────
 
-    def _on_conversation_finished(self, messages: list):
+    def _save_chat(self, conv: dict):
+        """Save one chat after every change. A deleted chat stays deleted."""
+        if conv.get("id") not in self._all_convs:
+            return
+        try:
+            self._sm.save_conversation(conv)
+        except OSError as e:
+            self.status.showMessage(f"This chat could not be saved to disk: {e}")
+
+    def _on_conversation_finished(self, messages: list, conv_id: str):
         """Run style learning + memory extraction + habit tracking after each generation."""
         self._style_learner.observe(messages)
-        self._extract_memories_async(messages)
+        question = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+        if isinstance(question, str) and should_extract(question):
+            self._extract_memories_async(messages, conv_id)
         self._habit_tracker.record_session(messages)
-        if self._conv:
-            self._index_conversation(self._conv)
+        if conv_id in self._all_convs:
+            self._index_conversation(self._all_convs[conv_id])
 
     def _on_sync_status(self, status: str):
         """Forward sync status to tray tooltip."""
         self._tray.set_status(f"Sync: {status}")
 
-    def _extract_memories_async(self, messages: list):
+    def _extract_memories_async(self, messages: list, conv_id: str):
         """Run memory extraction in a background QThread and queue for user approval."""
         from PySide6.QtCore import QThread
 
         mm = self._mm
         extractor = self._memory_extractor
         vault = self._memory_vault
-        conv_id = self._conv.get("id", "") if getattr(self, "_conv", None) else ""
 
         class _MemExtractWorker(QThread):
             done = Signal(int)
@@ -1517,7 +1519,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Vault Bundle",
             "nexus-bundle" + BUNDLE_EXTENSION,
-            f"Nexus Bundle (*{BUNDLE_EXTENSION})",
+            f"MiniKeep Bundle (*{BUNDLE_EXTENSION})",
         )
         if not path:
             return
@@ -1532,7 +1534,7 @@ class MainWindow(QMainWindow):
     def _import_vault_bundle(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import Vault Bundle", "",
-            f"Nexus Bundle (*{BUNDLE_EXTENSION});;All files (*)",
+            f"MiniKeep Bundle (*{BUNDLE_EXTENSION});;All files (*)",
         )
         if not path:
             return
@@ -1556,14 +1558,6 @@ class MainWindow(QMainWindow):
         self._canvas_panel.setVisible(not self._canvas_panel.isVisible())
 
     # ── New feature handlers ──────────────────────────────────────────────────
-
-    def _open_marketplace(self):
-        self._marketplace_panel.setVisible(not self._marketplace_panel.isVisible())
-
-    def _on_marketplace_download(self, repo: str, _name: str = ""):
-        from ui.download_dialog import DownloadDialog
-        dlg = DownloadDialog(self._sm, self, initial_repo=repo)
-        dlg.exec()
 
     def _open_branch_tree(self):
         from ui.branch_visualizer import BranchVisualizer
@@ -1598,14 +1592,14 @@ class MainWindow(QMainWindow):
         layout.addLayout(btns)
 
         def do_export():
-            path, _ = QFileDialog.getSaveFileName(dlg, "Export Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            path, _ = QFileDialog.getSaveFileName(dlg, "Export Bundle", "", "MiniKeep Bundle (*.nexus_bundle)")
             if path:
                 result = self._team_config.export_bundle(Path(path))
                 from PySide6.QtWidgets import QMessageBox
                 QMessageBox.information(dlg, "Exported", f"Bundle saved.\nModels: {result['model_configs']}\nVault entries: {result['vault_entries']}")
 
         def do_import():
-            path, _ = QFileDialog.getOpenFileName(dlg, "Import Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            path, _ = QFileDialog.getOpenFileName(dlg, "Import Bundle", "", "MiniKeep Bundle (*.nexus_bundle)")
             if path:
                 result = self._team_config.import_bundle(Path(path))
                 from PySide6.QtWidgets import QMessageBox
@@ -1791,5 +1785,7 @@ class MainWindow(QMainWindow):
                 QSystemTrayIcon.Information, 2000)
         else:
             self._save_current()
+            if self._compare_window:
+                self._compare_window.wait()
             self._mcpm.disconnect_all()
             super().closeEvent(event)

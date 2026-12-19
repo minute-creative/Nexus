@@ -40,7 +40,8 @@ class IndexSettingsPanel(QWidget):
         stats_group = QGroupBox("Document Library Summary")
         stats_layout = QHBoxLayout(stats_group)
         self._stats_label = QLabel("Loading...")
-        stats_layout.addWidget(self._stats_label)
+        self._stats_label.setWordWrap(True)
+        stats_layout.addWidget(self._stats_label, 1)
         self._refresh_btn = QPushButton("Refresh")
         self._refresh_btn.clicked.connect(self._refresh_stats)
         stats_layout.addWidget(self._refresh_btn)
@@ -108,11 +109,11 @@ class IndexSettingsPanel(QWidget):
             self._stats_label.setText("Document library not initialized yet.")
             return
         stats = self._indexer.stats()
-        self._stats_label.setText(
-            f"{stats['documents']} documents  -  "
-            f"{stats['chunks']} sections  -  "
-            f"{stats['indexed_files']} files ready"
-        )
+        text = f"{stats['documents']} documents, {stats['chunks']} sections"
+        if stats["outdated_files"]:
+            text += (f"\n{stats['outdated_files']} files were read by an older version or before "
+                     "search by meaning was added. Press Update Index to read them again.")
+        self._stats_label.setText(text)
 
     def _add_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Add Folder to Document Library")
@@ -125,8 +126,11 @@ class IndexSettingsPanel(QWidget):
     def _remove_folder(self):
         row = self._folders.currentRow()
         if row >= 0:
-            self._folders.takeItem(row)
+            folder = self._folders.takeItem(row).text()
             self._save_folders()
+            if self._indexer:
+                self._indexer.remove_folder(Path(folder))
+                self._refresh_stats()
 
     def _start_index(self):
         folders = [Path(self._folders.item(i).text()) for i in range(self._folders.count())]

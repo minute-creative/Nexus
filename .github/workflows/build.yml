@@ -34,7 +34,7 @@ jobs:
       - name: Install test dependencies
         run: |
           pip install pytest pytest-qt pytest-timeout PySide6 pydantic psutil httpx \
-                      sentence-transformers pypdf python-docx \
+                      pypdf python-docx \
                       pillow gitpython requests
 
       - name: Run tests

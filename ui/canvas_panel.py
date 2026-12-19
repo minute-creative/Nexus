@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QSplitter, QFileDialog, QApplication,
     QListWidget, QListWidgetItem, QInputDialog, QComboBox,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QThread
+from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QFont, QColor
 
 from backend.artifact_store import ArtifactStore
@@ -58,20 +58,6 @@ def _parse_md_table(text: str) -> tuple[list[str], list[list[str]]]:
     return headers, rows
 
 
-class _CodeRunWorker(QThread):
-    done = Signal(str)
-
-    def __init__(self, lang: str, code: str, parent=None):
-        super().__init__(parent)
-        self._lang = lang
-        self._code = code
-
-    def run(self):
-        from backend.code_sandbox import run_code, format_result
-        res = run_code(self._lang or "python", self._code)
-        self.done.emit(format_result(res))
-
-
 class _CodeEditor(QWidget):
     content_changed = Signal(str)
 
@@ -79,7 +65,6 @@ class _CodeEditor(QWidget):
         super().__init__(parent)
         self._lang = language or "python"
         self._snippets = snippet_store or SnippetStore()
-        self._run_worker = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -98,8 +83,10 @@ class _CodeEditor(QWidget):
 
         self._run_btn = QPushButton("Run")
         self._run_btn.setProperty("class", "primary")
-        self._run_btn.setAccessibleName("Run code snippet in sandbox")
-        self._run_btn.clicked.connect(self._run_code)
+        # Code from a model runs with the user's own rights until it can be isolated.
+        self._run_btn.setEnabled(False)
+        self._run_btn.setAccessibleName("Run code, not available yet")
+        self._run_btn.setToolTip("Running code is off until it can run in an isolated space. Copy it to run it yourself.")
         toolbar.addWidget(self._run_btn)
 
         save_snip_btn = QPushButton("Save Snippet")
@@ -155,20 +142,6 @@ class _CodeEditor(QWidget):
         if ok and name.strip():
             self._snippets.save(name.strip(), self._lang, code)
             self._refresh_snippets()
-
-    def _run_code(self):
-        if self._run_worker and self._run_worker.isRunning():
-            return
-        self._run_btn.setEnabled(False)
-        self._output.setVisible(True)
-        self._output.setPlainText("Running...")
-        self._run_worker = _CodeRunWorker(self._lang, self._editor.toPlainText(), self)
-        self._run_worker.done.connect(self._on_run_done)
-        self._run_worker.start()
-
-    def _on_run_done(self, text: str):
-        self._run_btn.setEnabled(True)
-        self._output.setPlainText(text)
 
     def _copy(self):
         QApplication.clipboard().setText(self._editor.toPlainText())

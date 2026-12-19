@@ -26,6 +26,10 @@ backend/
   conversation_import.py   # Import JSON/MD conversations
   transcriber.py           # Audio transcription (whisper)
   browser_tool.py          # Browser integration
+  document_indexer.py      # Document search by words, plus meaning if the search model is installed
+  vector_store.py          # SQLite index (FTS5 words, optional vectors)
+  embedding_engine.py      # Optional 25 MB search model, downloaded only when the user asks
+  rag_engine.py            # Adds file text to a question, drops orders hidden in files
 config/
   settings_manager.py      # JSON settings persistence
 ui/
@@ -39,7 +43,23 @@ ui/
   app_icon.py              # Programmatic icon generation
   browser_window.py        # Browser tool window
   prompt_library.py        # Saved prompts
+  markdown_html.py         # Draws replies, escapes model output
+  privacy_panel.py         # Internet switches
+  compare_window.py        # Compares models one at a time
+  changelog_panel.py       # Agent file changes with reason, diff and undo
 ```
+
+## Critique Council (reviewing, coding, debugging)
+
+Apply these on every task. Full personas, rubrics and scoring: `.claude/skills/frontier-council/` (load the `frontier-council` skill for reviews, critiques and non-trivial changes).
+
+- **Evidence first**: reproduce a bug or read the actual prompt, context and trace before proposing a fix. Fix the root cause.
+- **Context**: keep untrusted text (imports, files, MCP, browser, API requests) separate from instructions. Stale history must not override current facts. Handle empty results and timeouts visibly.
+- **Evals**: no quality or speed claim without a repeatable test or measurement, stating what was measured.
+- **UX**: never present a model guess as verified fact. Destructive or external actions need a preview or undo.
+- **UI states**: check empty, loading, streaming, partial, overflow, error, stale and undo. A stopped or failed stream keeps the partial output. Do not pull the scroll away from a user reading above.
+- **Power user**: the user can see what context was used, export output and use the keyboard.
+- **Feedback style**: no padding or praise filler. State what breaks, how, and the replacement. Do not invent flaws.
 
 ## Code Quality Checklist
 
@@ -69,7 +89,7 @@ Run this checklist before committing ANY code change. Every item must pass.
 - [ ] **No deprecated Windows APIs**: Never use `wmic` (removed in Win11 24H2+). Use `Get-CimInstance` via PowerShell.
 - [ ] **CPU flags from hardware, not name strings**: Use `ctypes.windll.kernel32.IsProcessorFeaturePresent()` on Windows, `/proc/cpuinfo` flags on Linux. Never guess from CPU model name.
 - [ ] **GGUF metadata from actual file**: Use `machine_detector.read_gguf_meta()` for block_count, embedding_length, context_length. Never parse from filename.
-- [ ] **iGPU VRAM is estimated, not reported**: Windows reports 128MB for integrated GPUs. Estimate from `min(system_ram/4, 4096)` for Intel/AMD iGPUs.
+- [ ] **iGPU VRAM is estimated, not reported**: Windows reports a wrong or capped figure for integrated GPUs. Use half of system RAM, which is what Windows allows them, and let `auto_tuner` limit it to free RAM. `shares_system_ram()` decides what is integrated (Core Ultra "Arc 130T" is, "Arc A770" is not).
 - [ ] **All model load paths auto-tune**: Every path that calls `model_manager.load()` must go through `_load_model_with_autotune()`. Check: settings dialog load, quick-switch combo, model/effort picker, download dialog load.
 - [ ] **n_batch is passed to Llama()**: The `n_batch` parameter must be in every `model_manager.load()` call. It affects prompt processing speed.
 - [ ] **Imports at top of file**: No `import` statements at the bottom of a file or in the middle of a class.
@@ -116,8 +136,9 @@ Run this checklist before committing ANY code change. Every item must pass.
 16. Not passing `min_p` to llama-cpp — better quality filtering than top_k alone
 
 ## Style
-- Dark theme: zinc palette (#0d0d0f background, #f4f4f5 text, #27272a borders)
-- Accent color: user-configurable, default #2563eb
-- Font: system default, Cascadia Code/Consolas for code
+- Colours, fonts and sizes come from `ui/theme.py` (dark and light). Do not write colours in other files: use a `class` property, or `theme.current()` for HTML.
+- Fonts ship in `ui/assets/fonts`: Plus Jakarta Sans for headings, Inter for text, JetBrains Mono for code.
+- Replies are drawn by `ui/markdown_html.py`, which escapes everything the model writes.
+- The app shows "Local only", so nothing may go online unless the user starts it or it has a switch in `ui/privacy_panel.py`.
 - No emojis in code or comments
 - Minimal comments — only when the WHY is non-obvious

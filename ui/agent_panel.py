@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QGroupBox,
@@ -158,7 +160,7 @@ class AgentPanel(QWidget):
             self._worker.start()
             self._run_btn.setEnabled(False)
             self._stop_btn.setEnabled(True)
-            self._log.append(f"<b>Task:</b> {task}")
+            self._log.append(f"<b>Task:</b> {escape(task)}")
         except Exception as e:
             self._log.append(f"<span style='color:red'>Error: {e}</span>")
 
@@ -174,24 +176,24 @@ class AgentPanel(QWidget):
         if tool:
             args = step.get("tool_args", {})
             self._log.append(
-                f"<b>Step {step_num}:</b> <code>{tool}({args})</code>"
+                f"<b>Step {step_num}:</b> <code>{escape(f'{tool}({args})')}</code>"
             )
             if result:
                 preview = result[:300] + ("…" if len(result) > 300 else "")
                 self._log.append(
-                    f"<span style='color:#6b7280'>→ {preview}</span>"
+                    f"<span style='color:#6b7280'>→ {escape(preview)}</span>"
                 )
         elif text:
-            self._log.append(f"<b>Step {step_num} (thinking):</b> {text[:200]}")
+            self._log.append(f"<b>Step {step_num} (thinking):</b> {escape(text[:200])}")
 
     def _on_finished(self, answer: str):
         self._run_btn.setEnabled(True)
         self._stop_btn.setEnabled(False)
         self._log.append(
-            f"<b style='color:#22c55e'>Done:</b> {answer[:500]}"
+            f"<b style='color:#22c55e'>Done:</b> {escape(answer[:500])}"
         )
 
     def _on_error(self, msg: str):
         self._run_btn.setEnabled(True)
         self._stop_btn.setEnabled(False)
-        self._log.append(f"<span style='color:red'><b>Error:</b> {msg}</span>")
+        self._log.append(f"<span style='color:red'><b>Error:</b> {escape(msg)}</span>")

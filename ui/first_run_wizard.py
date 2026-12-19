@@ -230,12 +230,9 @@ class _ModelCard(QFrame):
         desc_lbl.setWordWrap(True)
         text_col.addWidget(desc_lbl)
 
-        speed_txt = "Fast on your PC" if rec.estimated_tps >= 25 else (
-            "Smooth on your PC" if rec.estimated_tps >= 12 else "Steady on CPU"
-        )
-        tps_lbl = QLabel(f"{speed_txt} (~{rec.estimated_tps:.0f} words/sec)")
-        tps_lbl.setProperty("class", "muted")
-        text_col.addWidget(tps_lbl)
+        memory_lbl = QLabel(f"Uses about {rec.memory_gb:.1f} GB of memory while running")
+        memory_lbl.setProperty("class", "muted")
+        text_col.addWidget(memory_lbl)
 
         layout.addLayout(text_col, 1)
 

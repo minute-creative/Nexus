@@ -8,10 +8,10 @@ from backend.model_manager import ModelManager
 from backend.context_manager import ContextManager
 from backend.mcp_client import MCPManager
 from backend.project_system import ProjectManager
-from backend import api_server
+from backend import api_server, compliance
 from ui.main_window import MainWindow
 from ui.app_icon import create_icon
-from ui.theme import app_stylesheet
+from ui.theme import app_stylesheet, load_fonts
 
 CURRENT_BUILD = "v0.3"
 
@@ -21,6 +21,8 @@ def main():
     app.setApplicationName("MiniKeep.ai")
     app.setOrganizationName("MiniKeep")
     app.setApplicationDisplayName("MiniKeep.ai")
+
+    load_fonts()
 
     # App icon (shown in taskbar, title bar, alt-tab)
     accent = "#8B5CF6"
@@ -41,10 +43,9 @@ def main():
     app.setStyleSheet(app_stylesheet(theme_mode, accent, font_size))
 
     # API server
-    if settings.get("api_server.enabled", True):
-        port = settings.get("api_server.port", 1234)
-        api_server.init(model_manager, settings)
-        api_server.run_in_thread(port)
+    api_server.init(model_manager, settings)
+    if settings.get("api_server.enabled", False):
+        api_server.run_in_thread(settings.get("api_server.port", 1234))
 
     # Clean up after update
     from backend.auto_updater import cleanup_old_exe
@@ -61,12 +62,12 @@ def main():
         from PySide6.QtCore import QTimer
         QTimer.singleShot(0, lambda: window._load_model_with_autotune(model_path))
 
-    # Check for updates
-    from backend.auto_updater import UpdateChecker
-    checker = UpdateChecker(CURRENT_BUILD)
-    checker.update_available.connect(window._on_update_available)
-    checker.start()
-    window._update_checker = checker  # prevent GC
+    if settings.get("updates.check", True) and not compliance.is_enabled(settings):
+        from backend.auto_updater import UpdateChecker
+        checker = UpdateChecker(CURRENT_BUILD)
+        checker.update_available.connect(window._on_update_available)
+        checker.start()
+        window._update_checker = checker  # prevent GC
 
     sys.exit(app.exec())
 

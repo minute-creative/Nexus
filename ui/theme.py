@@ -1,41 +1,49 @@
-"""Central design tokens and Qt stylesheets (Obsidian Dark, Light Mist, Accent presets)."""
+"""Central design tokens, fonts and Qt stylesheets, matching the MiniKeep prototype."""
+from pathlib import Path
+
+BODY_FONT = "Inter"
+HEADING_FONT = "Plus Jakarta Sans"
+CODE_FONT = "JetBrains Mono"
+_ASSETS = Path(__file__).resolve().parent / "assets"
 
 DARK = {
-    "bg_primary": "#0B0B10",
-    "bg_secondary": "#12131B",
-    "bg_sidebar": "#07070A",
-    "bg_rail": "#07070A",
-    "bg_input": "#101119",
-    "bg_popover": "#181A25",
-    "bg_bubble_user": "#15182B",
-    "bg_bubble_ai": "#12131B",
-    "bg_hover": "#181A25",
-    "bg_selected": "#1B1E2E",
-    "bg_code": "#07080D",
-    "card_selected_bg": "#171D35",
-    "text_primary": "#F3F4F8",
-    "text_secondary": "#9CA0B6",
-    "text_muted": "#5E6278",
+    "bg_primary": "#10131B",
+    "bg_secondary": "#1C1F28",
+    "bg_sidebar": "#181B25",
+    "bg_rail": "#181B25",
+    "bg_input": "#1C1F28",
+    "bg_popover": "#272A32",
+    "bg_bubble_user": "#272A32",
+    "bg_hover": "#272A32",
+    "bg_selected": "#2B2F5C",
+    "bg_code": "#0B0D13",
+    "card_selected_bg": "#2B2F5C",
+    "nav_active": "#4338CA",
+    "text_primary": "#E9EBF4",
+    "text_secondary": "#B4B8CA",
+    "text_muted": "#9BA0B5",
     "text_code": "#67E8F9",
-    "border": "#212332",
-    "border_subtle": "#191B28",
-    "border_strong": "#2F3349",
+    "link": "#A5B4FC",
+    "border": "#2C303D",
+    "border_subtle": "#242835",
+    "border_strong": "#4A5066",
     "accent": "#8B5CF6",
     "accent_hover": "#A78BFA",
     "accent_text": "#FFFFFF",
     "cyan": "#22D3EE",
     "orchid": "#EC4899",
     "coral": "#F97316",
-    "think_bg": "#0D1A22",
-    "think_border": "#163A48",
+    "think_bg": "#0F242C",
+    "think_border": "#1D4C58",
     "branch_bg": "#241122",
     "branch_fg": "#F472B6",
     "branch_border": "#5A1F47",
-    "role_user": "#818CF8",
-    "role_ai": "#C084FC",
+    "local_bg": "#0C2A3A",
+    "local_fg": "#7DD3FC",
+    "local_border": "#155E75",
     "error": "#FB7185",
     "success": "#34D399",
-    "warning": "#F97316",
+    "warning": "#FB923C",
     "info": "#22D3EE",
     "banner_info_bg": "#0D1E26",
     "banner_info_fg": "#67E8F9",
@@ -43,51 +51,61 @@ DARK = {
     "banner_warn_bg": "#24140B",
     "banner_warn_fg": "#FB923C",
     "banner_warn_border": "#7C2D12",
+    "code_keyword": "#C4B5FD",
+    "code_string": "#86EFAC",
+    "code_comment": "#9BA0B5",
+    "code_number": "#FDBA74",
 }
 
 LIGHT = {
-    "bg_primary": "#F5F6FA",
+    "bg_primary": "#F4F5FA",
     "bg_secondary": "#FFFFFF",
-    "bg_sidebar": "#EAECF4",
-    "bg_rail": "#EAECF4",
+    "bg_sidebar": "#ECEEF6",
+    "bg_rail": "#ECEEF6",
     "bg_input": "#FFFFFF",
     "bg_popover": "#FFFFFF",
-    "bg_bubble_user": "#EEF0FF",
-    "bg_bubble_ai": "#FFFFFF",
-    "bg_hover": "#EAECF4",
-    "bg_selected": "#E2E5F3",
-    "bg_code": "#F1F5F9",
-    "card_selected_bg": "#EEF0FF",
-    "text_primary": "#0F172A",
-    "text_secondary": "#475569",
-    "text_muted": "#94A3B8",
-    "text_code": "#0284C7",
-    "border": "#DCE0EC",
-    "border_subtle": "#E6E9F2",
-    "border_strong": "#C5CBE0",
+    "bg_bubble_user": "#E6E8F5",
+    "bg_hover": "#E2E5F1",
+    "bg_selected": "#DFE1FF",
+    "bg_code": "#EEF0F7",
+    "card_selected_bg": "#DFE1FF",
+    "nav_active": "#4338CA",
+    "text_primary": "#12141C",
+    "text_secondary": "#454A5E",
+    "text_muted": "#5B6178",
+    "text_code": "#0369A1",
+    "link": "#4338CA",
+    "border": "#C5C9D8",
+    "border_subtle": "#DADDE9",
+    "border_strong": "#7F869F",
     "accent": "#6D28D9",
     "accent_hover": "#7C3AED",
     "accent_text": "#FFFFFF",
-    "cyan": "#0284C7",
-    "orchid": "#C026D3",
-    "coral": "#EA580C",
-    "think_bg": "#F0F9FF",
-    "think_border": "#BAE6FD",
+    "cyan": "#0369A1",
+    "orchid": "#BE1E68",
+    "coral": "#C2410C",
+    "think_bg": "#E8F4FA",
+    "think_border": "#A5D3EA",
     "branch_bg": "#FDF2F8",
-    "branch_fg": "#C026D3",
+    "branch_fg": "#BE1E68",
     "branch_border": "#F5D0FE",
-    "role_user": "#4F46E5",
-    "role_ai": "#6D28D9",
-    "error": "#E11D48",
-    "success": "#059669",
-    "warning": "#EA580C",
-    "info": "#0284C7",
+    "local_bg": "#E0F2FE",
+    "local_fg": "#075985",
+    "local_border": "#7CC4EA",
+    "error": "#BE123C",
+    "success": "#047857",
+    "warning": "#C2410C",
+    "info": "#0369A1",
     "banner_info_bg": "#E0F2FE",
-    "banner_info_fg": "#0369A1",
+    "banner_info_fg": "#075985",
     "banner_info_border": "#BAE6FD",
     "banner_warn_bg": "#FFF7ED",
-    "banner_warn_fg": "#C2410C",
+    "banner_warn_fg": "#B43B0B",
     "banner_warn_border": "#FED7AA",
+    "code_keyword": "#6D28D9",
+    "code_string": "#047857",
+    "code_comment": "#5B6178",
+    "code_number": "#B43B0B",
 }
 
 ACCENT_PRESETS = {
@@ -100,6 +118,26 @@ ACCENT_PRESETS = {
     "Green": "#10B981",
     "Red": "#FB7185",
 }
+
+
+def load_fonts() -> None:
+    """Register the fonts shipped with the app. Needs a running QApplication."""
+    from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
+
+    for path in (_ASSETS / "fonts").glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(path))
+    font = QFont(BODY_FONT)
+    # Hinting rounds letter widths, which closes the gaps between words in small headings.
+    font.setHintingPreference(QFont.PreferNoHinting)
+    QGuiApplication.setFont(font)
+
+
+_current: dict = {}
+
+
+def current() -> dict:
+    """The colours in use, for text that is drawn as HTML and not by the stylesheet."""
+    return _current or get_palette()
 
 
 def get_system_theme() -> str:
@@ -143,11 +181,11 @@ def get_palette(theme_mode: str = "dark", accent: str = "#8B5CF6") -> dict:
     if c["accent"].lower() in ("#8b5cf6", "#6d28d9"):
         c["cta_bg"] = (
             "qlineargradient(x1:0, y1:0, x2:1, y2:1, "
-            "stop:0 #6366F1, stop:0.52 #8B5CF6, stop:1 #EC4899)"
+            "stop:0 #BE1E68, stop:0.55 #6D28D9, stop:1 #4338CA)"
         )
         c["cta_hover"] = (
             "qlineargradient(x1:0, y1:0, x2:1, y2:1, "
-            "stop:0 #7074F5, stop:0.52 #9B6FF9, stop:1 #F062AA)"
+            "stop:0 #D0307A, stop:0.55 #7C3AED, stop:1 #5046E5)"
         )
     else:
         c["cta_bg"] = c["accent"]
@@ -166,7 +204,7 @@ def _build_qss(c: dict, font_size: int = 14) -> str:
 QWidget {{
     background-color: {c['bg_primary']};
     color: {c['text_primary']};
-    font-family: "Segoe UI", system-ui, sans-serif;
+    font-family: "{BODY_FONT}", "Segoe UI";
     font-size: {base_px}px;
     border: none;
 }}
@@ -180,10 +218,13 @@ QWidget:focus {{
 /* Containers */
 QWidget[class="rail"] {{
     background-color: {c['bg_rail']};
-    border-right: 1px solid {c['border_subtle']};
 }}
-QWidget[class="sidebar-pane"] {{
+QWidget[class="sidebar"], QWidget[class="sidebar"] .QWidget,
+QWidget[class="sidebar"] QStackedWidget, QWidget[class="sidebar"] QListWidget {{
     background-color: {c['bg_sidebar']};
+}}
+QWidget[class="sidebar"] QListWidget {{
+    border: none;
 }}
 QWidget[class="topbar"] {{
     background-color: {c['bg_primary']};
@@ -191,7 +232,9 @@ QWidget[class="topbar"] {{
 }}
 QWidget[class="composer"] {{
     background-color: {c['bg_primary']};
-    border-top: 1px solid {c['border_subtle']};
+}}
+QFrame[class="composer-card"] .QWidget, QFrame[class="card"] .QWidget {{
+    background-color: transparent;
 }}
 QFrame[class="composer-card"] {{
     background-color: {c['bg_input']};
@@ -319,8 +362,8 @@ QPushButton[class="primary"]:hover {{
     background: {c['cta_hover']};
 }}
 QPushButton[class="danger"] {{
-    background-color: {c['error']};
-    color: #ffffff;
+    background-color: transparent;
+    color: {c['error']};
     border: 1px solid {c['error']};
     font-weight: 600;
 }}
@@ -328,7 +371,7 @@ QPushButton[class="ghost"] {{
     background-color: transparent;
     border: 1px solid transparent;
     color: {c['text_secondary']};
-    padding: 4px 8px;
+    padding: 2px 8px;
 }}
 QPushButton[class="ghost"]:hover {{
     background-color: {c['bg_hover']};
@@ -368,9 +411,9 @@ QPushButton[class="nav-item"]:hover {{
     color: {c['text_primary']};
 }}
 QPushButton[class="nav-item"]:checked {{
-    background-color: {c['bg_selected']};
-    color: {c['text_primary']};
-    border-color: {c['border']};
+    background-color: {c['nav_active']};
+    color: #FFFFFF;
+    border-color: {c['nav_active']};
     font-weight: 600;
 }}
 QPushButton[class="nav-item"]:focus {{
@@ -379,10 +422,18 @@ QPushButton[class="nav-item"]:focus {{
 QPushButton[class="chip"] {{
     background-color: {c['bg_input']};
     border: 1px solid {c['border']};
-    border-radius: 6px;
-    padding: 3px 10px;
+    border-radius: 11px;
+    min-height: 16px;
+    padding: 3px 12px;
     color: {c['text_secondary']};
     font-size: {sm_px}px;
+    font-weight: 500;
+}}
+QPushButton[class="chip"]::menu-indicator {{
+    width: 0;
+}}
+QPushButton[class="chip"]:focus {{
+    border: 1px solid {c['accent']};
 }}
 QPushButton[class="chip"]:hover {{
     background-color: {c['bg_hover']};
@@ -394,9 +445,10 @@ QPushButton[class="card-btn"] {{
     border: 1px solid {c['border']};
     border-radius: 12px;
     color: {c['text_primary']};
-    font-size: {md_px}px;
-    padding: 14px 16px;
-    text-align: left;
+}}
+QLabel[class="card-title"] {{
+    font-family: "{HEADING_FONT}", "Segoe UI";
+    font-weight: 600;
 }}
 QPushButton[class="card-btn"]:hover {{
     background-color: {c['bg_hover']};
@@ -485,21 +537,33 @@ QLabel[class="subtle"] {{
     color: {c['text_muted']};
     font-size: {sm_px}px;
 }}
+QLabel[class="heading"], QLabel[class="subheading"], QLabel[class="role-ai"] {{
+    font-family: "{HEADING_FONT}", "Segoe UI";
+    font-weight: 600;
+}}
 QLabel[class="heading"] {{
     font-size: {lg_px}px;
     font-weight: 600;
 }}
 QLabel[class="hero"] {{
-    font-size: 32px;
-    font-weight: 700;
-    color: {c['text_primary']};
+    font-family: "{HEADING_FONT}", "Segoe UI";
+    font-size: 28px;
+    font-weight: 600;
 }}
-QLabel[class="hero-ai"] {{
-    font-size: 32px;
-    font-weight: 700;
-    color: {c['accent']};
+QLabel[class="local-pill"] {{
+    background-color: {c['local_bg']};
+    color: {c['local_fg']};
+    border: 1px solid {c['local_border']};
+    border-radius: 11px;
+    padding: 4px 12px;
+    font-size: {sm_px}px;
+    font-weight: 500;
 }}
-QLabel[class="section-cap"] {{
+*[class="mono"] {{
+    font-family: "{CODE_FONT}", Consolas;
+    font-size: {md_px}px;
+}}
+QLabel[class="section-title"] {{
     font-size: {sm_px}px;
     font-weight: 600;
     color: {c['text_muted']};
@@ -549,9 +613,7 @@ QLabel[class="branch-pill"] {{
 
 /* Tabs */
 QTabWidget::pane {{
-    border: 1px solid {c['border']};
-    border-radius: 8px;
-    background: {c['bg_secondary']};
+    border: none;
 }}
 QTabBar::tab {{
     background: transparent;
@@ -593,6 +655,16 @@ QListWidget::item:selected, QTreeWidget::item:selected {{
     background-color: {c['bg_selected']};
     color: {c['text_primary']};
 }}
+QListWidget[class="section-list"] {{
+    background-color: {c['bg_sidebar']};
+    border: none;
+    border-radius: 0;
+    padding: 8px;
+}}
+QListWidget::item:disabled {{
+    color: {c['text_muted']};
+    background: transparent;
+}}
 QHeaderView::section {{
     background-color: {c['bg_secondary']};
     color: {c['text_secondary']};
@@ -617,7 +689,8 @@ QProgressBar::chunk {{
 }}
 
 /* Checkbox */
-QCheckBox {{
+QCheckBox, QRadioButton {{
+    background: transparent;
     color: {c['text_primary']};
     spacing: 8px;
 }}
@@ -629,7 +702,8 @@ QCheckBox::indicator {{
     background: {c['bg_input']};
 }}
 QCheckBox::indicator:checked {{
-    background: {c['accent']};
+    background: {c['nav_active']};
+    image: url("{(_ASSETS / 'check.svg').as_posix()}");
     border-color: {c['accent']};
 }}
 
@@ -728,7 +802,6 @@ QTextBrowser[class="think-box"] {{
     color: {c['text_secondary']};
     font-size: {sm_px}px;
     padding: 10px;
-    font-style: italic;
 }}
 QPushButton[class="think-toggle"] {{
     background-color: transparent;
@@ -760,13 +833,7 @@ QFrame[frameShape="4"], QFrame[frameShape="5"] {{
 """
 
 
-def stylesheet(accent: str = "#8B5CF6", font_size: int = 14) -> str:
-    return _build_qss(get_palette("dark", accent), font_size=font_size)
-
-
-def stylesheet_light(accent: str = "#6D28D9", font_size: int = 14) -> str:
-    return _build_qss(get_palette("light", accent), font_size=font_size)
-
-
 def app_stylesheet(theme_mode: str = "dark", accent: str = "#8B5CF6", font_size: int = 14) -> str:
-    return _build_qss(get_palette(theme_mode, accent), font_size=font_size)
+    global _current
+    _current = get_palette(theme_mode, accent)
+    return _build_qss(_current, font_size=font_size)

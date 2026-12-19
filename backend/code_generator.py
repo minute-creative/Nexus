@@ -305,10 +305,9 @@ def _strip_markdown_fences(text: str) -> str:
 
 # ── Convenience: generate and save ──────────────────────────────────────────
 
-def save_generated_module(code: str, filename: str,
-                          category: str = "backend",
-                          overwrite: bool = False) -> Path:
-    """Write generated code to the appropriate Nexus directory."""
+def module_path(filename: str, category: str = "backend",
+                overwrite: bool = False) -> Path:
+    """Return where a generated module goes. Raises if the name is unsafe or taken."""
     target_dirs = {
         "backend": _NEXUS_ROOT / "backend",
         "ui": _NEXUS_ROOT / "ui",
@@ -316,17 +315,24 @@ def save_generated_module(code: str, filename: str,
         "plugin": _NEXUS_ROOT / "plugins",
     }
     target = target_dirs.get(category, _NEXUS_ROOT / "backend")
-    target.mkdir(parents=True, exist_ok=True)
 
     if not filename.endswith(".py"):
         filename += ".py"
 
     path = (target / filename).resolve()
-    if not str(path).startswith(str(_NEXUS_ROOT.resolve())):
+    if not path.is_relative_to(_NEXUS_ROOT.resolve()):
         raise ValueError(f"Filename escapes project directory: {filename}")
     if path.exists() and not overwrite:
-        raise FileExistsError(f"File already exists: {path.relative_to(_NEXUS_ROOT)}")
+        raise FileExistsError(f"File already exists: {path.name}")
+    return path
 
+
+def save_generated_module(code: str, filename: str,
+                          category: str = "backend",
+                          overwrite: bool = False) -> Path:
+    """Write generated code to the appropriate Nexus directory."""
+    path = module_path(filename, category, overwrite)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(code, encoding="utf-8")
     return path
 

@@ -1,204 +1,238 @@
-"""Audio transcription via faster-whisper — file-based and real-time microphone modes."""
+"""Speech to text on this PC: Whisper, run by OpenVINO.
+
+The encoder takes most of the time and is 10 to 40 times faster on an Intel graphics chip, so it
+goes there when there is one. The decoder stays on the processor, because the graphics
+driver needs half a minute to prepare it.
+"""
 
 from __future__ import annotations
 
+import json
+import shutil
 import threading
 from pathlib import Path
+from typing import NamedTuple, Optional
 
+import numpy as np
 from PySide6.QtCore import QThread, Signal
+
+from backend import voice_cleanup
 
 SUPPORTED_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".webm", ".flac", ".aac", ".opus", ".wma"}
 
 _MODEL_DIR = Path.home() / ".nexus" / "whisper_models"
-_DEFAULT_MODEL = "tiny"
-
-# ── WhisperManager ────────────────────────────────────────────────────────────
 
 
-class WhisperManager:
-    """Lazy-load/unload Whisper models. Only one model loaded at a time (saves 1-2 GB RAM)."""
-
-    def __init__(self):
-        self._model = None
-        self._model_size: str = ""
-        self._lock = threading.Lock()
-
-    def load(self, size: str = _DEFAULT_MODEL, device: str = "cpu") -> bool:
-        """Load model of given size. Returns True if loaded (or was already loaded)."""
-        with self._lock:
-            if self._model is not None and self._model_size == size:
-                return True
-            try:
-                from faster_whisper import WhisperModel
-                _MODEL_DIR.mkdir(parents=True, exist_ok=True)
-                self._model = WhisperModel(
-                    size,
-                    device=device,
-                    compute_type="int8",
-                    download_root=str(_MODEL_DIR),
-                )
-                self._model_size = size
-                return True
-            except Exception:
-                self._model = None
-                return False
-
-    def unload(self):
-        with self._lock:
-            self._model = None
-            self._model_size = ""
-
-    def is_loaded(self) -> bool:
-        return self._model is not None
-
-    def transcribe_file(self, path: str, beam_size: int = 5) -> str:
-        """Transcribe an audio file. Loads model first if not loaded."""
-        if not self.is_loaded():
-            self.load()
-        with self._lock:
-            if self._model is None:
-                raise RuntimeError("Whisper model not loaded")
-            segments, _ = self._model.transcribe(path, beam_size=beam_size)
-            return " ".join(seg.text.strip() for seg in segments).strip()
-
-    def transcribe_chunk(self, audio_bytes: bytes, sample_rate: int = 16000) -> str:
-        """Transcribe a raw 16-bit mono PCM chunk. Used for real-time streaming."""
-        import io
-        import wave
-        if not self.is_loaded():
-            self.load()
-        with self._lock:
-            if self._model is None:
-                return ""
-            # Write to in-memory WAV then transcribe
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(sample_rate)
-                wf.writeframes(audio_bytes)
-            buf.seek(0)
-            try:
-                segments, _ = self._model.transcribe(buf, beam_size=1)
-                return " ".join(seg.text.strip() for seg in segments).strip()
-            except Exception:
-                return ""
+class SpeechModel(NamedTuple):
+    label: str
+    repo: str
+    size_mb: int
 
 
-# Shared manager instance — avoids loading the model multiple times
-_manager = WhisperManager()
+MODELS = {
+    "turbo": SpeechModel("Most accurate", "OpenVINO/whisper-large-v3-turbo-int8-ov", 789),
+    "small": SpeechModel("Small", "OpenVINO/whisper-small-int8-ov", 244),
+}
+DEFAULT_MODEL = "turbo"
+
+_FILES = ("openvino_encoder_model.*", "openvino_decoder_model.*", "openvino_detokenizer.*",
+          "generation_config.json", "preprocessor_config.json")
+_RATE = 16000
+_WINDOW_S = 30
+
+LANGUAGES = (
+    "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi "
+    "hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no "
+    "oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh yue"
+).split()
 
 
-def get_manager() -> WhisperManager:
-    return _manager
+def model_folder(name: str) -> Path:
+    return _MODEL_DIR / ("models--" + MODELS[name].repo.replace("/", "--"))
 
 
-# ── TranscribeWorker — file-based ─────────────────────────────────────────────
+def _snapshot(name: str) -> Optional[Path]:
+    """Folder with the complete model, or None."""
+    for folder in model_folder(name).glob("snapshots/*"):
+        if all(any(folder.glob(pattern)) for pattern in _FILES):
+            return folder
+    return None
+
+
+def is_downloaded(name: str = DEFAULT_MODEL) -> bool:
+    return _snapshot(name) is not None
+
+
+def downloaded_mb(name: str) -> int:
+    """Size on disk so far, also while a download is running."""
+    files = [f for f in model_folder(name).rglob("*") if f.is_file() and not f.is_symlink()]
+    return sum(f.stat().st_size for f in files) >> 20
+
+
+def download(name: str) -> None:
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(MODELS[name].repo, cache_dir=str(_MODEL_DIR), allow_patterns=list(_FILES))
+
+
+def remove(name: str) -> None:
+    shutil.rmtree(model_folder(name), ignore_errors=True)
+
+
+def _trim_loop(tokens: list[int]) -> bool:
+    """Cut a phrase the model keeps repeating. True if it was stuck."""
+    for n in range(1, 13):
+        times = max(3, 8 // n)
+        if len(tokens) >= n * times and tokens[-n * times:] == tokens[-n:] * times:
+            del tokens[len(tokens) - n * (times - 1):]
+            return True
+    return False
+
+
+def _windows(audio: np.ndarray) -> list[np.ndarray]:
+    """Cut the recording at pauses into pieces that fit the model, without the silence."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    options = VadOptions(max_speech_duration_s=_WINDOW_S - 2, min_silence_duration_ms=500)
+    pieces, start, end = [], None, 0
+    for span in get_speech_timestamps(audio, options):
+        if start is not None and span["end"] - start > _WINDOW_S * _RATE:
+            pieces.append(audio[start:end])
+            start = None
+        if start is None:
+            start = span["start"]
+        end = span["end"]
+    if start is not None:
+        pieces.append(audio[start:end])
+    return pieces
+
+
+class SpeechToText:
+    """One loaded speech model. Create it off the UI thread: loading takes seconds."""
+
+    def __init__(self, name: str = DEFAULT_MODEL):
+        import openvino
+        import openvino_tokenizers  # noqa: F401  adds the text step to OpenVINO
+        from faster_whisper.feature_extractor import FeatureExtractor
+
+        folder = _snapshot(name)
+        if folder is None:
+            raise RuntimeError("The speech model is not downloaded.")
+        core = openvino.Core()
+        core.set_property({"CACHE_DIR": str(_MODEL_DIR / "prepared")})
+        encoder = str(folder / "openvino_encoder_model.xml")
+        self.device = "GPU" if "GPU" in core.available_devices else "CPU"
+        try:
+            self._encoder = core.compile_model(encoder, self.device)
+        except RuntimeError:
+            self.device = "CPU"
+            self._encoder = core.compile_model(encoder, "CPU")
+        self._decoder = core.compile_model(
+            str(folder / "openvino_decoder_model.xml"), "CPU", {"PERFORMANCE_HINT": "LATENCY"}
+        ).create_infer_request()
+        self._to_text = core.compile_model(str(folder / "openvino_detokenizer.xml"), "CPU")
+        self._rules = json.loads((folder / "generation_config.json").read_text(encoding="utf-8"))
+        bands = json.loads((folder / "preprocessor_config.json").read_text(encoding="utf-8"))["feature_size"]
+        self._features = FeatureExtractor(feature_size=bands)
+
+    def transcribe(self, recording, language: Optional[str] = None) -> str:
+        """Return the words in an audio file or a 16 kHz array."""
+        if not isinstance(recording, np.ndarray):
+            from faster_whisper.audio import decode_audio
+
+            recording = decode_audio(str(recording), sampling_rate=_RATE)
+        texts = []
+        for piece in _windows(recording):
+            heard = self._hear(piece)
+            language = language or self._language(heard)
+            texts.append(self._write(heard, language))
+        return " ".join(t for t in texts if t)
+
+    def detect_language(self, recording: np.ndarray) -> str:
+        return self._language(self._hear(recording[:_WINDOW_S * _RATE]))
+
+    def _hear(self, piece: np.ndarray) -> np.ndarray:
+        frames = _WINDOW_S * 100
+        padded = np.pad(piece[:_WINDOW_S * _RATE], (0, max(0, _WINDOW_S * _RATE - len(piece))))
+        features = self._features(padded.astype(np.float32))[None, :, :frames]
+        return self._encoder(features.astype(np.float32))[0].copy()
+
+    def _next(self, tokens: list[int], heard: np.ndarray) -> np.ndarray:
+        result = self._decoder.infer({
+            "input_ids": np.array([tokens], np.int64), "encoder_hidden_states": heard,
+            "beam_idx": np.zeros(1, np.int32)})
+        return result[0][0, -1].copy()
+
+    def _language(self, heard: np.ndarray) -> str:
+        self._decoder.reset_state()
+        scores = self._next([self._rules["decoder_start_token_id"]], heard)
+        return max(self._rules["lang_to_id"].items(), key=lambda item: scores[item[1]])[0].strip("<|>")
+
+    def _write(self, heard: np.ndarray, language: str) -> str:
+        rules = self._rules
+        self._decoder.reset_state()
+        step = [rules["decoder_start_token_id"], rules["lang_to_id"][f"<|{language}|>"],
+                rules["task_to_id"]["transcribe"], rules["no_timestamps_token_id"]]
+        written: list[int] = []
+        while len(written) < 440:
+            scores = self._next(step, heard)
+            scores[rules["suppress_tokens"]] = -np.inf
+            if not written:
+                scores[rules["begin_suppress_tokens"]] = -np.inf
+            token = int(scores.argmax())
+            if token == rules["eos_token_id"]:
+                break
+            written.append(token)
+            if _trim_loop(written):
+                break
+            step = [token]
+        return self._to_text(np.array([written], np.int64))[0][0].strip() if written else ""
 
 
 class TranscribeWorker(QThread):
-    """Background worker for transcribing an audio file."""
+    """Turns one recording into text.
 
-    finished = Signal(str)
+    Start it when recording starts: the model then loads while the user speaks.
+    """
+
+    heard = Signal(str)   # the words as spoken
+    tidied = Signal(str)  # the same text after the chat model tidied it, if that was asked for
     error = Signal(str)
     progress = Signal(str)
 
-    def __init__(self, path: str, model_size: str = _DEFAULT_MODEL):
+    def __init__(self, model: str = DEFAULT_MODEL, language: Optional[str] = None, tidy_with=None):
         super().__init__()
-        self._path = path
-        self._model_size = model_size
+        self._model = model
+        self._language = language
+        self._tidy_with = tidy_with
+        self.tidies = tidy_with is not None
+        self._recording = None
+        self._ready = threading.Event()
+
+    def give(self, recording) -> None:
+        """Hand over a file or a 16 kHz array, or None to stop without text."""
+        self._recording = recording
+        self._ready.set()
 
     def run(self):
         try:
-            mgr = get_manager()
-            if not mgr.is_loaded() or mgr._model_size != self._model_size:
-                self.progress.emit("Loading Whisper model…")
-                mgr.load(self._model_size)
-            self.progress.emit(f"Transcribing {Path(self._path).name}…")
-            text = mgr.transcribe_file(self._path)
-            self.finished.emit(text)
+            if not is_downloaded(self._model):
+                self.progress.emit(f"Downloading the speech model ({MODELS[self._model].size_mb} MB)...")
+                download(self._model)
+            speech = SpeechToText(self._model)
+            self._ready.wait()
+            if self._recording is None:
+                return
+            self.progress.emit("Writing down what was said...")
+            text = speech.transcribe(self._recording, self._language)
+            # It can need over 1 GB, which the chat model should have back.
+            del speech
         except Exception as e:
             self.error.emit(str(e))
-
-
-# ── MicRecorderWorker — real-time microphone ──────────────────────────────────
-
-
-class MicRecorderWorker(QThread):
-    """Records from the microphone and emits partial transcripts in 3-second chunks.
-
-    Requires pyaudio. Uses VadDetector to skip silence chunks.
-    """
-
-    partial_transcript = Signal(str)   # emitted for each transcribed chunk
-    finished = Signal(str)             # full accumulated transcript on stop
-    error = Signal(str)
-    level = Signal(float)              # 0.0–1.0 amplitude for visualiser
-
-    _CHUNK_SIZE = 1024
-    _SAMPLE_RATE = 16000
-    _CHANNELS = 1
-    _CHUNK_SECONDS = 3
-
-    def __init__(self, model_size: str = _DEFAULT_MODEL):
-        super().__init__()
-        self._model_size = model_size
-        self._stop_flag = False
-        self._parts: list[str] = []
-
-    def stop(self):
-        self._stop_flag = True
-
-    def run(self):
-        try:
-            import pyaudio
-            from backend.vad_detector import VadDetector
-
-            vad = VadDetector()
-            mgr = get_manager()
-            if not mgr.is_loaded():
-                mgr.load(self._model_size)
-
-            pa = pyaudio.PyAudio()
-            stream = pa.open(
-                format=pyaudio.paInt16,
-                channels=self._CHANNELS,
-                rate=self._SAMPLE_RATE,
-                input=True,
-                frames_per_buffer=self._CHUNK_SIZE,
-            )
-
-            frames_per_chunk = self._SAMPLE_RATE * self._CHUNK_SECONDS
-            buf: list[bytes] = []
-            frames_collected = 0
-
-            while not self._stop_flag:
-                data = stream.read(self._CHUNK_SIZE, exception_on_overflow=False)
-                buf.append(data)
-                frames_collected += self._CHUNK_SIZE
-
-                # Emit amplitude level for visualiser
-                import struct as _struct
-                samples = _struct.unpack(f"<{len(data)//2}h", data)
-                rms = (sum(s * s for s in samples) / len(samples)) ** 0.5 / 32768.0
-                self.level.emit(min(1.0, rms * 8))
-
-                if frames_collected >= frames_per_chunk:
-                    chunk_bytes = b"".join(buf)
-                    buf.clear()
-                    frames_collected = 0
-                    if vad.is_speech(chunk_bytes, self._SAMPLE_RATE):
-                        text = mgr.transcribe_chunk(chunk_bytes, self._SAMPLE_RATE)
-                        if text:
-                            self._parts.append(text)
-                            self.partial_transcript.emit(text)
-
-            stream.stop_stream()
-            stream.close()
-            pa.terminate()
-            self.finished.emit(" ".join(self._parts))
-
-        except ImportError:
-            self.error.emit("pyaudio not installed. Install it to enable microphone input.")
-        except Exception as e:
-            self.error.emit(str(e))
+            return
+        self.heard.emit(text)
+        if text and self._tidy_with is not None:
+            try:
+                self.tidied.emit(voice_cleanup.tidy(self._tidy_with, text))
+            except Exception:
+                self.tidied.emit(text)

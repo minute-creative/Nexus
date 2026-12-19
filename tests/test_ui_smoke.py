@@ -224,44 +224,69 @@ class TestWelcomeScreen:
 
 class TestMarkdownRendering:
     def test_code_block(self):
-        from ui.chat_widget import _md_to_html
+        from ui.markdown_html import to_html
         md = "```python\nprint('hello')\n```"
-        html = _md_to_html(md)
+        html = to_html(md)
         assert "print" in html
         assert "python" in html
 
     def test_inline_code(self):
-        from ui.chat_widget import _md_to_html
-        html = _md_to_html("Use `foo()` here")
+        from ui.markdown_html import to_html
+        html = to_html("Use `foo()` here")
         assert "<code" in html
         assert "foo()" in html
 
     def test_bold(self):
-        from ui.chat_widget import _md_to_html
-        html = _md_to_html("This is **bold** text")
+        from ui.markdown_html import to_html
+        html = to_html("This is **bold** text")
         assert "<b>" in html
 
     def test_heading(self):
-        from ui.chat_widget import _md_to_html
-        html = _md_to_html("# Title\nSome text")
-        assert "<h1" in html
+        from ui.markdown_html import to_html
+        html = to_html("# Title\nSome text")
+        assert "Title</p>" in html and "#" not in html.split(">")[1]
 
     def test_table(self):
-        from ui.chat_widget import _md_to_html
+        from ui.markdown_html import to_html
         md = "| A | B |\n|---|---|\n| 1 | 2 |"
-        html = _md_to_html(md)
+        html = to_html(md)
         assert "<table" in html
 
     def test_unordered_list(self):
-        from ui.chat_widget import _md_to_html
+        from ui.markdown_html import to_html
         md = "- item1\n- item2"
-        html = _md_to_html(md)
+        html = to_html(md)
         assert "<ul" in html
         assert "item1" in html
 
+    def test_code_is_shown_exactly_as_written(self):
+        from PySide6.QtGui import QTextDocument
+        from ui.markdown_html import code_blocks, to_html
+        code = "# not a heading\ndef f(*args, **kwargs):\n    return a_b * 2 < 3  # <b>"
+        doc = QTextDocument()
+        doc.setHtml(to_html(f"Run `x_y_z`:\n```python\n{code}\n```\nDone"))
+        shown = doc.toPlainText().replace("\xa0", " ").replace("\u2028", "\n")
+        assert code in shown and "x_y_z" in shown and "Done" in shown
+        assert code_blocks(f"a\n```\n{code}\n```\nb\n```js\nlet x") == [code, "let x"]
+
+    def test_tags_in_a_reply_are_text(self):
+        from ui.markdown_html import to_html
+        html = to_html("Use <img src='http://x/y.png'> and <script>\n- <b>item\n\n| <i> |\n|---|\n| <u> |")
+        for tag in ("<img", "<script", "<b>", "<i>", "<u>"):
+            assert tag not in html
+
+    @pytest.mark.parametrize("text", [
+        "```", "```python", "- ", "-", "1. a\n  - b\n    - c\n2. d", "| a |\n|---|", "| a", "> q\n> r",
+        "- a\n\n\n- b\ntext", "3. c\n- d", "**a", "`a", "[a](http://b", "---", "#", "  indented\n - x\n1) y",
+    ])
+    def test_half_written_markdown_always_renders(self, text):
+        from ui.markdown_html import to_html
+        for end in range(len(text) + 1):
+            to_html(text[:end])
+
     def test_empty_string(self):
-        from ui.chat_widget import _md_to_html
-        html = _md_to_html("")
+        from ui.markdown_html import to_html
+        html = to_html("")
         assert html is not None
 
 
@@ -651,6 +676,47 @@ class TestMainWindowStartup:
         mw = self._make_mw(tmp_path)
         assert mw is not None
         mw.close()
+
+    def test_only_an_untouched_chat_is_dropped(self, tmp_path):
+        import itertools
+        mw = self._make_mw(tmp_path)
+        ids = itertools.count()
+        mw._sm.new_conversation = lambda: {
+            "id": f"c{next(ids)}", "title": "New Chat", "messages": [], "current_branch": "main",
+            "branches": {"main": {"name": "main", "messages": [], "fork_at": 0}},
+            "messages_by_branch": {"main": []}}
+        mw._new_chat()
+        mw._new_chat()
+        assert "c0" not in mw._all_convs and "c1" in mw._all_convs
+        # Custom instructions, and chats saved by an old version without branches, are kept.
+        mw._conv["messages_by_branch"]["main"] = [{"role": "system", "content": "Answer in French"}]
+        mw._new_chat()
+        assert "c1" in mw._all_convs
+        mw._all_convs["old"] = {"id": "old", "title": "Old", "messages": [{"role": "user", "content": "hi"}]}
+        mw._load_conversation("old")
+        mw._new_chat()
+        assert "old" in mw._all_convs
+        mw.close()
+
+    def test_every_settings_page_is_in_the_list(self):
+        from ui.settings_dialog import _SECTIONS, SettingsDialog
+        mm, sm, cm = _mock_managers()[:3]
+        dlg = SettingsDialog(mm, sm, cm)
+        listed = {name for _, names in _SECTIONS for name in names}
+        assert {dlg.tabs.tabText(i) for i in range(dlg.tabs.count())} <= listed
+
+    def test_compare_shows_the_answer_without_the_thinking(self, monkeypatch):
+        from types import SimpleNamespace
+        from ui import compare_window
+        monkeypatch.setattr(compare_window, "detect_system", lambda: None)
+        monkeypatch.setattr(compare_window, "auto_tune", lambda *a, **k: MagicMock())
+        mm = SimpleNamespace(is_loaded=lambda: False, load=lambda *a, **k: None, unload=lambda: None,
+                             stream=lambda *a: iter(["<thi", "nk>hmm</think>", "\n\nBaking", " soda"]))
+        worker = compare_window.CompareWorker(mm, ["a.gguf"], [], {})
+        shown = []
+        worker.text.connect(lambda _pane, text: shown.append(text))
+        worker.run()
+        assert "".join(shown) == "Baking soda"
 
     def test_all_phase_managers_created(self, tmp_path):
         mw = self._make_mw(tmp_path)

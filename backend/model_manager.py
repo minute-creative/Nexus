@@ -1,6 +1,9 @@
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 
@@ -42,16 +45,12 @@ def apply_thinking_mode(messages: List[Dict], mode: str, model_name: str) -> Lis
     is_qwen3 = "qwen3" in model_name.lower() or "qwen-3" in model_name.lower()
 
     if is_qwen3:
-        for i in range(len(msgs) - 1, -1, -1):
-            if msgs[i].get("role") == "user":
-                content = msgs[i]["content"]
-                if cfg["think_tokens"]:
-                    if not content.strip().startswith("/think") and not content.strip().startswith("/no_think"):
-                        msgs[i]["content"] = "/think\n" + content
-                else:
-                    if not content.strip().startswith("/no_think"):
-                        msgs[i]["content"] = "/no_think\n" + content
-                break
+        # In the system message the switch stays put, so a follow-up reuses what was read.
+        switch = "/think" if cfg["think_tokens"] else "/no_think"
+        if msgs and msgs[0].get("role") == "system":
+            msgs[0]["content"] += "\n\n" + switch
+        else:
+            msgs.insert(0, {"role": "system", "content": switch})
     else:
         if cfg["think_tokens"]:
             system_inject = {
@@ -67,15 +66,6 @@ def apply_thinking_mode(messages: List[Dict], mode: str, model_name: str) -> Lis
             else:
                 msgs.insert(0, system_inject)
     return msgs
-
-
-def strip_think_tags(text: str):
-    """Return (thinking_text, answer_text)."""
-    import re
-    think_parts = re.findall(r"<think>(.*?)</think>", text, re.DOTALL)
-    answer = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-    thinking = "\n\n".join(think_parts).strip()
-    return thinking, answer
 
 
 class LoadWorker(QThread):
@@ -96,22 +86,79 @@ class LoadWorker(QThread):
     def run(self):
         try:
             from llama_cpp import Llama
-            from backend.memory_guard import model_size_mb, check_before_load
+            from backend.memory_guard import kv_cache_mb, model_size_mb, check_before_load
             size_mb = model_size_mb(self._path)
             if size_mb > 0:
                 check = check_before_load(size_mb,
                                           self._kwargs.get("n_ctx", 4096),
-                                          self._kwargs.get("n_gpu_layers", 0))
+                                          self._kwargs.get("n_gpu_layers", 0),
+                                          kv_cache_mb(self._path, self._kwargs.get("n_ctx", 4096),
+                                                      self._kwargs.get("type_k", 1)),
+                                          self._mm._shared_gpu)
                 if not check["safe"]:
                     raise MemoryError(f"OOM risk: {check['reason']}. {check['suggestion']}")
             self._mm._model = Llama(**self._kwargs)
             self._mm._model_path = self._path
             self._mm._n_ctx = self._kwargs.get("n_ctx", 4096)
+            self._mm.kv_dirty = True
             # Prime GPU pipelines so the first real message isn't slow.
             self._mm.warmup()
             self.finished.emit()
         except Exception as e:
             self.error.emit(str(e))
+
+
+class Interrupted(RuntimeError):
+    """Background work gave way to the user's own message."""
+
+
+class ThinkSplitter:
+    """Splits streamed text into answer and reasoning, with the tags removed."""
+
+    _OPEN = "<think>"
+    _CLOSE = "</think>"
+
+    def __init__(self):
+        self._buf = ""
+        self._thinking = False
+
+    def feed(self, chunk: str) -> List[tuple]:
+        """Return [(is_reasoning, text), ...] for everything that is safe to show."""
+        self._buf += chunk
+        out = []
+        while True:
+            tag = self._CLOSE if self._thinking else self._OPEN
+            at = self._buf.find(tag)
+            if at < 0:
+                break
+            if at:
+                out.append((self._thinking, self._buf[:at]))
+            self._buf = self._buf[at + len(tag):]
+            self._thinking = not self._thinking
+        # Hold back an ending that could be the first part of a tag.
+        held = next((n for n in range(min(len(tag) - 1, len(self._buf)), 0, -1)
+                     if tag.startswith(self._buf[-n:])), 0)
+        cut = len(self._buf) - held
+        if cut:
+            out.append((self._thinking, self._buf[:cut]))
+            self._buf = self._buf[cut:]
+        return out
+
+    def flush(self) -> List[tuple]:
+        rest, self._buf = self._buf, ""
+        return [(self._thinking, rest)] if rest else []
+
+
+def split_thinking(text: str) -> tuple:
+    """Return (answer, reasoning) for a whole reply."""
+    # Some chat templates open the reasoning themselves, so only the end tag appears.
+    if "</think>" in text and "<think>" not in text.partition("</think>")[0]:
+        text = "<think>" + text
+    splitter = ThinkSplitter()
+    parts = splitter.feed(text) + splitter.flush()
+    answer = "".join(t for thinking, t in parts if not thinking)
+    reasoning = "".join(t for thinking, t in parts if thinking)
+    return answer.strip(), reasoning.strip()
 
 
 class InferenceWorker(QThread):
@@ -130,63 +177,23 @@ class InferenceWorker(QThread):
     def stop(self):
         self._stop = True
 
+    def _emit(self, pieces):
+        for thinking, text in pieces:
+            (self.think_token_received if thinking else self.token_received).emit(text)
+
     def run(self):
         try:
-            _parts = []
-            _in_think = False
-            # Lists + join avoids O(n²) string concat for long think blocks
-            _think_parts: list[str] = []
-            # Keep only the last 6 chars to detect cross-token <think> splits
-            _OPEN = "<think>"
-            _CLOSE = "</think>"
-            _WIN = len(_OPEN) - 1  # 6
-            _tail = ""  # sliding window of un-emitted boundary chars
-
+            parts = []
+            splitter = ThinkSplitter()
             for chunk in self._mm.stream(self._messages, self._gen):
                 if self._stop:
                     break
-                _parts.append(chunk)
-
-                if not _in_think:
-                    candidate = _tail + chunk
-                    if _OPEN in candidate:
-                        _in_think = True
-                        before, _, after = candidate.partition(_OPEN)
-                        # emit only the portion of 'before' not already emitted
-                        new_before = before[len(_tail) - max(0, len(_tail) - len(before)):]
-                        # simpler: emit everything in before that wasn't in _tail
-                        emit_before = before[max(0, len(_tail) - _WIN):]
-                        if emit_before:
-                            self.token_received.emit(emit_before)
-                        _tail = ""
-                        _think_parts = [after] if after else []
-                    else:
-                        # Safe to emit everything except the boundary window
-                        safe_len = max(0, len(candidate) - _WIN)
-                        if safe_len:
-                            self.token_received.emit(candidate[:safe_len])
-                        _tail = candidate[safe_len:]
-                else:
-                    _think_parts.append(chunk)
-                    # Scan only the last few chars for the close tag boundary
-                    tail_check = "".join(_think_parts[-8:]) if len(_think_parts) >= 8 else "".join(_think_parts)
-                    if _CLOSE in tail_check:
-                        full_think = "".join(_think_parts)
-                        _in_think = False
-                        think_content, _, after = full_think.partition(_CLOSE)
-                        self.think_token_received.emit(think_content)
-                        _think_parts = []
-                        _tail = ""
-                        if after:
-                            self.token_received.emit(after)
-                    else:
-                        self.think_token_received.emit(chunk)
-
-            # Flush any boundary chars still buffered
-            if _tail:
-                self.token_received.emit(_tail)
-
-            self.finished.emit("".join(_parts))
+                # The model now holds this chat, so its state is worth saving.
+                self._mm.kv_dirty = False
+                parts.append(chunk)
+                self._emit(splitter.feed(chunk))
+            self._emit(splitter.flush())
+            self.finished.emit("".join(parts))
         except Exception as e:
             self.error.emit(str(e))
 
@@ -198,6 +205,19 @@ class ModelManager:
         self._n_ctx = 4096
         self._draft_model = None
         self._draft_path = ""
+        # One reply at a time: the chat, title, memory and API workers share one model.
+        self._infer_lock = threading.Lock()
+        # Set while the user waits for a reply, so background work gives way.
+        self._user_waiting = threading.Event()
+        # Arguments of the last load, so a comparison can put the chat model back.
+        self.last_load: Dict[str, Any] = {}
+        # True when the model's state does not belong to the open chat.
+        self.kv_dirty = True
+        self._shared_gpu = False
+        # How the last prompt was read: tokens read, tokens reused, seconds.
+        self.last_read: Dict[str, Any] = {}
+        # Tokens read per second, from the last prompt long enough to measure.
+        self.read_speed = 0.0
 
     def is_loaded(self) -> bool:
         return self._model is not None
@@ -242,8 +262,9 @@ class ModelManager:
             flash_attn=flash_attn, verbose=False,
         )
         if n_gpu_layers > 0:
-            kwargs["type_k"] = type_k
-            kwargs["type_v"] = type_v
+            # Older settings can hold 2 (Q4_0), which badly damages answers. Use Q8_0.
+            kwargs["type_k"] = 8 if type_k == 2 else type_k
+            kwargs["type_v"] = 8 if type_v == 2 else type_v
             if main_gpu > 0:
                 kwargs["main_gpu"] = main_gpu
             if tensor_split:
@@ -260,21 +281,29 @@ class ModelManager:
              flash_attn: bool = False,
              type_k: int = 1, type_v: int = 1,
              main_gpu: int = 0, tensor_split=None,
-             lora_path: str = "", lora_scale: float = 1.0):
+             lora_path: str = "", lora_scale: float = 1.0,
+             shared_gpu: bool = False):
         """Synchronous model load (blocks caller thread).
 
         type_k / type_v control KV cache quantization:
           1  = F16  (default, full precision)
           8  = Q8_0 (~50% less VRAM, negligible quality loss)
-          2  = Q4_0 (~75% less VRAM, slight quality loss on long context)
         Flash attention + Q8 KV is the recommended combo for GPU offload.
         """
+        self.last_load = dict(
+            path=path, n_ctx=n_ctx, n_threads=n_threads, n_gpu_layers=n_gpu_layers,
+            n_batch=n_batch, n_threads_batch=n_threads_batch, use_mmap=use_mmap,
+            use_mlock=use_mlock, flash_attn=flash_attn, type_k=type_k, type_v=type_v,
+            main_gpu=main_gpu, tensor_split=tensor_split, lora_path=lora_path, lora_scale=lora_scale,
+            shared_gpu=shared_gpu)
+        self._shared_gpu = shared_gpu
         self.unload()
         from llama_cpp import Llama
-        from backend.memory_guard import model_size_mb, check_before_load
+        from backend.memory_guard import kv_cache_mb, model_size_mb, check_before_load
         size_mb = model_size_mb(path)
         if size_mb > 0:
-            check = check_before_load(size_mb, n_ctx, n_gpu_layers)
+            check = check_before_load(size_mb, n_ctx, n_gpu_layers,
+                                      kv_cache_mb(path, n_ctx, type_k if n_gpu_layers > 0 else 1), shared_gpu)
             if not check["safe"]:
                 raise MemoryError(f"OOM risk: {check['reason']}. {check['suggestion']}")
         kwargs = self._build_load_kwargs(
@@ -290,6 +319,7 @@ class ModelManager:
             raise
         self._model_path = path
         self._n_ctx = n_ctx
+        self.kv_dirty = True
         # Prime GPU pipelines so the first real message isn't slow.
         self.warmup()
 
@@ -297,8 +327,16 @@ class ModelManager:
                    n_gpu_layers: int = 0, n_batch: int = 512, n_threads_batch: int = 0,
                    use_mmap: bool = True, use_mlock: bool = False, flash_attn: bool = False,
                    type_k: int = 1, type_v: int = 1, main_gpu: int = 0, tensor_split=None,
-                   lora_path: str = "", lora_scale: float = 1.0) -> "LoadWorker":
+                   lora_path: str = "", lora_scale: float = 1.0,
+             shared_gpu: bool = False) -> "LoadWorker":
         """Return a LoadWorker (not yet started). Connect its signals then call .start()."""
+        self.last_load = dict(
+            path=path, n_ctx=n_ctx, n_threads=n_threads, n_gpu_layers=n_gpu_layers,
+            n_batch=n_batch, n_threads_batch=n_threads_batch, use_mmap=use_mmap,
+            use_mlock=use_mlock, flash_attn=flash_attn, type_k=type_k, type_v=type_v,
+            main_gpu=main_gpu, tensor_split=tensor_split, lora_path=lora_path, lora_scale=lora_scale,
+            shared_gpu=shared_gpu)
+        self._shared_gpu = shared_gpu
         self.unload()
         kwargs = self._build_load_kwargs(
             path, n_ctx, n_threads, n_gpu_layers, n_batch, n_threads_batch,
@@ -359,6 +397,46 @@ class ModelManager:
 
     def stream(self, messages: List[Dict], gen_settings: Dict,
                json_mode: bool = False):
+        if self._model is None:
+            raise RuntimeError("No model loaded")
+        with self._infer_lock:
+            self.kv_dirty = True
+            held = self._held_tokens()
+            start = time.monotonic()
+            chunks = self._stream_locked(messages, gen_settings, json_mode)
+            for first in chunks:
+                self._note_read(held, time.monotonic() - start)
+                yield first
+                break
+            yield from chunks
+
+    def _held_tokens(self) -> Optional[np.ndarray]:
+        try:
+            return np.array(self._model.input_ids[:self._model.n_tokens])
+        except (AttributeError, TypeError, IndexError):
+            return None
+
+    def _note_read(self, before: Optional[np.ndarray], seconds: float) -> None:
+        """Work out how much of the prompt was already in the model."""
+        now = self._held_tokens()
+        if before is None or now is None:
+            return
+        n = min(len(before), len(now))
+        differs = np.flatnonzero(before[:n] != now[:n])
+        reused = int(differs[0]) if len(differs) else n
+        read = len(now) - reused
+        self.last_read = {"read": read, "reused": reused, "seconds": seconds}
+        if read >= 64 and seconds > 0:
+            self.read_speed = read / seconds
+
+    def reread_seconds(self) -> float:
+        """How long the model would need to read its current chat again."""
+        try:
+            return self._model.n_tokens / self.read_speed
+        except (AttributeError, ZeroDivisionError, TypeError):
+            return 0.0
+
+    def _stream_locked(self, messages: List[Dict], gen_settings: Dict, json_mode: bool):
         if self._model is None:
             raise RuntimeError("No model loaded")
         if self._draft_model is not None:
@@ -446,8 +524,33 @@ class ModelManager:
         )
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        result = self._model.create_chat_completion(**kwargs)
+        with self._infer_lock:
+            if self._model is None:
+                raise RuntimeError("No model loaded")
+            self.kv_dirty = True
+            result = self._model.create_chat_completion(**kwargs)
         return result["choices"][0]["message"]["content"]
+
+    def set_user_waiting(self, waiting: bool) -> None:
+        """Background work stops while this is on."""
+        if waiting:
+            self._user_waiting.set()
+        else:
+            self._user_waiting.clear()
+
+    def is_busy(self) -> bool:
+        return self._user_waiting.is_set() or self._infer_lock.locked()
+
+    def complete_background(self, messages: List[Dict], gen_settings: Dict) -> str:
+        """Like complete(), but raises Interrupted as soon as the user sends a message."""
+        parts = []
+        if self._user_waiting.is_set():
+            raise Interrupted()
+        for chunk in self.stream(messages, gen_settings):
+            if self._user_waiting.is_set():
+                raise Interrupted()
+            parts.append(chunk)
+        return split_thinking("".join(parts))[0]
 
     def complete_json(self, messages: List[Dict], gen_settings: Dict) -> str:
         """Convenience wrapper that forces JSON output mode."""
@@ -456,29 +559,33 @@ class ModelManager:
     def save_state(self) -> Optional[bytes]:
         if self._model is None:
             return None
-        try:
-            return self._model.save_state()
-        except Exception:
-            return None
+        with self._infer_lock:
+            try:
+                return self._model.save_state()
+            except Exception:
+                return None
 
     def load_state(self, state: bytes):
         if self._model is None or state is None:
             return
-        try:
-            self._model.load_state(state)
-        except Exception:
-            pass
+        with self._infer_lock:
+            try:
+                self._model.load_state(state)
+                self.kv_dirty = False
+            except Exception:
+                self.kv_dirty = True
 
     def reset_kv(self):
         if self._model is None:
             return
-        try:
-            self._model.reset()
-        except Exception:
+        with self._infer_lock:
             try:
-                self._model._ctx.kv_cache_clear()
+                self._model.reset()
             except Exception:
-                pass
+                try:
+                    self._model._ctx.kv_cache_clear()
+                except Exception:
+                    pass
 
     def context_info(self):
         if self._model is None:

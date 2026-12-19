@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from typing import Callable, Iterator
 
+from backend import agent_changelog
 from backend.tool_executor import execute_tool, get_tool_schemas
 
 
@@ -49,6 +50,17 @@ class AgentRunner:
         stop_flag: Callable[[], bool] | None = None,
     ) -> str:
         """Run the agentic loop. Returns the final answer."""
+        log = agent_changelog.shared()
+        log.begin_task(task)
+        answer, status = "", "failed"
+        try:
+            answer = self._run_steps(task, system_prompt, on_step, stop_flag)
+            status = "stopped" if stop_flag and stop_flag() else "done"
+        finally:
+            log.end_task(answer, status)
+        return answer
+
+    def _run_steps(self, task, system_prompt, on_step, stop_flag) -> str:
         tools = get_tool_schemas()
         messages = []
         if system_prompt:
@@ -56,6 +68,7 @@ class AgentRunner:
         messages.append({"role": "user", "content": task})
 
         final_answer = ""
+        text = ""
 
         for step in range(1, MAX_STEPS + 1):
             if stop_flag and stop_flag():

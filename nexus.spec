@@ -4,17 +4,27 @@
 import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_all
+
 block_cipher = None
 root = Path(SPECPATH)
+
+# Speech to text. The plugin for AI chips is large and not used.
+speech_binaries, speech_datas, speech_imports = [], [], []
+for package in ('faster_whisper', 'openvino', 'openvino_tokenizers'):
+    datas, binaries, imports = collect_all(package)
+    speech_datas += [d for d in datas if 'intel_npu' not in d[0]]
+    speech_binaries += [b for b in binaries if 'intel_npu' not in b[0]]
+    speech_imports += imports
 
 a = Analysis(
     ['main.py'],
     pathex=[str(root)],
-    binaries=[],
+    binaries=speech_binaries,
     datas=[
         ('ui/assets', 'ui/assets'),
         ('config', 'config'),
-    ],
+    ] + speech_datas,
     hiddenimports=[
         # Qt
         'PySide6.QtSvg',
@@ -37,10 +47,6 @@ a = Analysis(
         # MCP
         'mcp',
         # Phase 4 – RAG / document indexing
-        'sentence_transformers',
-        'sentence_transformers.models',
-        'sentence_transformers.losses',
-        'transformers',
         'tokenizers',
         'huggingface_hub',
         'pypdf',
@@ -73,7 +79,7 @@ a = Analysis(
         'gitpython',
         'git',
         'pydantic',
-    ],
+    ] + speech_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

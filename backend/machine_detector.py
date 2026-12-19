@@ -133,9 +133,9 @@ def read_gguf_meta(path: str) -> dict:
                 elif vtype == 10:
                     return struct.unpack("<Q", f.read(8))[0]
                 elif vtype == 11:
-                    return struct.unpack("<d", f.read(8))[0]
+                    return struct.unpack("<q", f.read(8))[0]
                 elif vtype == 12:
-                    return struct.unpack("<?", f.read(1))[0]
+                    return struct.unpack("<d", f.read(8))[0]
                 elif vtype == 7:
                     return struct.unpack("<B", f.read(1))[0]
                 elif vtype == 2:
@@ -149,6 +149,11 @@ def read_gguf_meta(path: str) -> dict:
                 else:
                     raise ValueError(f"Unknown vtype {vtype}")
 
+            def per_layer_mean(val):
+                # Some models store one count per layer instead of one for the file.
+                return sum(val) / len(val) if isinstance(val, list) else val
+
+            heads = heads_kv = key_length = None
             for _ in range(kv_count):
                 key = read_str()
                 vtype = struct.unpack("<I", f.read(4))[0]
@@ -161,6 +166,18 @@ def read_gguf_meta(path: str) -> dict:
                     meta["block_count"] = int(val)
                 elif key.endswith(".embedding_length"):
                     meta["embedding_length"] = int(val)
+                elif key.endswith(".attention.head_count"):
+                    heads = val
+                elif key.endswith(".attention.head_count_kv"):
+                    heads_kv = val
+                elif key.endswith(".attention.key_length"):
+                    key_length = val
+            if heads:
+                meta["attention_head_count"] = per_layer_mean(heads)
+                meta["attention_head_count_kv"] = per_layer_mean(heads_kv or heads)
+                head_size = key_length or meta["embedding_length"] / meta["attention_head_count"]
+                # Values stored per token and layer, once for keys and once for values.
+                meta["kv_width"] = int(head_size * meta["attention_head_count_kv"])
     except Exception:
         pass
     return meta
