@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -658,32 +659,71 @@ def test_agent_web_search_is_off_until_allowed(monkeypatch):
 
 def test_speech_model_is_not_fetched_without_consent(monkeypatch, tmp_path):
     from backend import transcriber
-    calls = []
     monkeypatch.setattr(transcriber, "_MODEL_DIR", tmp_path)
-    monkeypatch.setitem(sys.modules, "faster_whisper",
-                        SimpleNamespace(WhisperModel=lambda *a, **k: calls.append(k["local_files_only"])))
-    transcriber.WhisperManager().load()
-    transcriber.WhisperManager().load(download=True)
-    assert calls == [True, False] and not transcriber.is_downloaded()
+    monkeypatch.setattr(transcriber, "download", lambda name: pytest.fail("went online"))
+    assert not transcriber.is_downloaded()
+    with pytest.raises((RuntimeError, ImportError)):
+        transcriber.SpeechToText()
 
 
-def test_voice_asks_before_recording_and_keeps_no_recording(chat, monkeypatch, tmp_path):
-    asked = []
+def test_voice_asks_before_recording(chat, monkeypatch):
     from backend import transcriber
     from ui import chat_widget
+    asked = []
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(
+        InputStream=lambda **k: pytest.fail("recorded without a yes"), PortAudioError=OSError))
     monkeypatch.setattr(transcriber, "is_downloaded", lambda name: False)
     monkeypatch.setattr(chat_widget.QMessageBox, "question",
                         lambda *a, **k: asked.append(1) or chat_widget.QMessageBox.StandardButton.No)
     chat.btn_mic.setChecked(True)
     chat._start_recording()
-    assert asked and not chat.btn_mic.isChecked() and chat._record_path is None
+    assert asked and not chat.btn_mic.isChecked() and chat._transcribe_worker is None
 
-    recording, dropped = tmp_path / "rec.wav", tmp_path / "meeting.wav"
-    recording.write_bytes(b"x")
-    dropped.write_bytes(b"x")
-    chat._record_path = str(recording)
-    chat._on_transcribed("hello", "hello")
-    assert not recording.exists() and dropped.exists()
+
+def test_recording_goes_to_the_model_without_touching_the_disk(chat, monkeypatch):
+    from backend import transcriber
+    given = []
+
+    class Speech:
+        def __init__(self, name):
+            pass
+
+        def transcribe(self, recording, language):
+            given.append((recording.shape, language))
+            return "um hello there"
+
+    class Microphone:
+        def __init__(self, callback, **_):
+            self.callback = callback
+
+        def start(self):
+            for _ in range(3):
+                self.callback(np.zeros((160, 1), np.float32), 160, None, None)
+
+        def stop(self):
+            pass
+
+        close = stop
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(InputStream=Microphone, PortAudioError=OSError))
+    monkeypatch.setattr(transcriber, "is_downloaded", lambda name: True)
+    monkeypatch.setattr(transcriber, "SpeechToText", Speech)
+    monkeypatch.setattr(transcriber.voice_cleanup, "tidy", lambda mm, text: "Hello there.")
+    chat._sm.get = lambda key, default=None: default
+    chat.mm._model = object()
+    chat.btn_mic.setChecked(True)
+    chat._start_recording()
+    chat._stop_recording()
+    spin(lambda: chat.input.toPlainText() == "Hello there.")
+    assert given == [((480,), None)] and "exact words" in chat.transcribe_status.text()
+    chat.mm._model = None
+
+
+def test_a_repeating_phrase_is_cut():
+    from backend.transcriber import _trim_loop
+    written = [1, 2, 3, 2, 3, 2, 3, 2, 3]
+    assert _trim_loop(written) and written == [1, 2, 3]
+    assert not _trim_loop([5, 5, 5]) and not _trim_loop([1, 2, 3, 4, 2, 3])
 
 
 def test_summaries_never_become_system_instructions():
@@ -705,7 +745,10 @@ def test_start_card_fills_the_message_box(chat):
 
 def test_exact_words_can_replace_tidied_dictation(chat):
     chat.input.setPlainText("Hi Priya,")
-    chat._on_transcribed("um send the file", "Send the file.")
+    chat._transcribe_worker = SimpleNamespace(tidies=True, isRunning=lambda: False)
+    chat._on_heard("um send the file")
+    assert chat.input.toPlainText() == "Hi Priya,\num send the file"
+    chat._on_tidied("Send the file.")
     assert chat.input.toPlainText() == "Hi Priya,\nSend the file."
     chat._swap_dictation("heard")
     assert chat.input.toPlainText() == "Hi Priya,\num send the file"
@@ -739,7 +782,7 @@ def test_voice_settings_are_saved_and_download_is_offered(monkeypatch, tmp_path)
     saved = {}
     sm = SimpleNamespace(get=lambda k, d=None: saved.get(k, d), set=saved.__setitem__)
     panel = VoicePanel(sm)
-    assert [b.text() for b in panel._buttons.values()] == ["Download (465 MB)", "Download (1550 MB)"]
+    assert [b.text() for b in panel._buttons.values()] == ["Download (789 MB)", "Download (244 MB)"]
     panel._language.setCurrentIndex(panel._language.findText("Gujarati"))
     assert saved == {"voice.language": "gu"}
     assert VoicePanel(sm)._language.currentText() == "Gujarati"

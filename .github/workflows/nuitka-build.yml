@@ -103,7 +103,7 @@ jobs:
         shell: pwsh
 
       - name: Install audio / transcription dependencies
-        run: pip install faster-whisper "av<19" sounddevice soundfile
+        run: pip install faster-whisper "av<19" openvino==2026.5.1 openvino-tokenizers==2026.5.1.0 sounddevice soundfile
         shell: cmd
         continue-on-error: true
 
@@ -137,6 +137,10 @@ jobs:
           --include-package-data=llama_cpp
           --include-package=faster_whisper
           --include-package=ctranslate2
+          --include-package=openvino
+          --include-package-data=openvino
+          --include-package=openvino_tokenizers
+          --include-package-data=openvino_tokenizers
           --include-package=sounddevice
           --include-package=soundfile
           --include-package=cryptography

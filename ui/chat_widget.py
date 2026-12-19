@@ -2,12 +2,11 @@
 import base64
 import json
 import math
-import os
 import re
-import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import (
     QEasingCurve,
     QPoint,
@@ -987,7 +986,6 @@ class ChatWidget(QWidget):
         self._heard = self._tidied = ""
         self._speech_download_ok = False
         self._recording = False
-        self._record_path: str | None = None
         self._memory_vault = None
         self._rag_engine = None
         self._tts = None
@@ -1675,50 +1673,61 @@ class ChatWidget(QWidget):
         ) == QMessageBox.StandardButton.Yes
         return self._speech_download_ok
 
-    def _delete_recording(self):
-        if self._record_path:
-            Path(self._record_path).unlink(missing_ok=True)
-            self._record_path = None
-
     def _transcribe_audio(self, path: str):
+        """Turn an audio file that was dropped on the chat into text."""
+        if self._start_transcriber():
+            self._finish_recording(path)
+
+    def _start_transcriber(self) -> bool:
         if self._transcribe_worker and self._transcribe_worker.isRunning():
-            return
+            self._voice_note("The last recording is still being written down.", "status-warn")
+            return False
         if not self._speech_model_agreed():
-            return
+            return False
+        tidy = self._sm.get("voice.tidy", True) is True and self._mm.is_loaded()
+        worker = TranscribeWorker(
+            self._speech_model(), self._sm.get("voice.language", "") or None, self._mm if tidy else None)
+        worker.progress.connect(self._voice_note)
+        worker.heard.connect(self._on_heard)
+        worker.tidied.connect(self._on_tidied)
+        worker.error.connect(self._on_transcribe_error)
+        QApplication.instance().aboutToQuit.connect(lambda: (worker.give(None), worker.wait(5000)))
+        self._transcribe_worker = worker
+        worker.start()
+        return True
+
+    def _finish_recording(self, recording):
         self.transcribe_bar.setVisible(True)
-        self.transcribe_status.setText(f"Transcribing {Path(path).name}...")
-        self.transcribe_status.setProperty("class", "status-info")
+        self._voice_note("Writing down what was said...")
+        self._transcribe_worker.give(recording)
+
+    def _voice_note(self, text: str, kind: str = "status-info"):
+        self.transcribe_status.setText(text)
+        self.transcribe_status.setProperty("class", kind)
         self.transcribe_status.style().unpolish(self.transcribe_status)
         self.transcribe_status.style().polish(self.transcribe_status)
-        self.transcribe_status.setVisible(True)
-        self.input.setEnabled(False)
+        self.transcribe_status.setVisible(bool(text))
 
-        name = self._speech_model()
-        tidy = self._sm.get("voice.tidy", True) is True and self._mm.is_loaded()
-        self._transcribe_worker = TranscribeWorker(
-            path, name, self._sm.get("voice.language", "") or None,
-            download=not transcriber.is_downloaded(name), tidy_with=self._mm if tidy else None)
-        self._transcribe_worker.progress.connect(self.transcribe_status.setText)
-        self._transcribe_worker.finished.connect(self._on_transcribed)
-        self._transcribe_worker.error.connect(self._on_transcribe_error)
-        self._transcribe_worker.start()
-
-    def _on_transcribed(self, heard: str, text: str):
-        self._delete_recording()
+    def _on_heard(self, text: str):
         self.transcribe_bar.setVisible(False)
-        self._heard, self._tidied = heard, text
+        self._heard = self._tidied = text
         if not text:
-            self.transcribe_status.setText("No speech was found in the recording.")
-        elif text != heard:
-            self.transcribe_status.setText(
-                'Tidied by your AI model. <a href="heard">Use my exact words</a>')
-        self.transcribe_status.setVisible(not text or text != heard)
-        self.input.setEnabled(True)
-        if text:
-            current = self.input.toPlainText().strip()
-            self.input.setPlainText((current + "\n" + text).strip() if current else text)
-            self.input.moveCursor(QTextCursor.MoveOperation.End)
+            self._voice_note("No speech was found in the recording.", "status-warn")
+            return
+        current = self.input.toPlainText().rstrip()
+        self.input.setPlainText(f"{current}\n{text}" if current else text)
+        self.input.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()
+        self._voice_note("Tidying the text with your AI model..." if self._transcribe_worker.tidies else "")
+
+    def _on_tidied(self, text: str):
+        self._tidied = text
+        if text == self._heard:
+            self._voice_note("")
+        elif self._heard in self.input.toPlainText():
+            self._swap_dictation("tidied")
+        else:
+            self._voice_note("")
 
     def _swap_dictation(self, to: str):
         """Change the dictated part of the message box between exact and tidied words."""
@@ -1734,15 +1743,11 @@ class ChatWidget(QWidget):
             else 'Tidied by your AI model. <a href="heard">Use my exact words</a>')
 
     def _on_transcribe_error(self, msg: str):
-        self._delete_recording()
         self._speech_download_ok = False
+        if self.btn_mic.isChecked():
+            self._close_microphone()
         self.transcribe_bar.setVisible(False)
-        self.transcribe_status.setText(f"Transcription failed: {msg}")
-        self.transcribe_status.setProperty("class", "status-err")
-        self.transcribe_status.style().unpolish(self.transcribe_status)
-        self.transcribe_status.style().polish(self.transcribe_status)
-        self.input.setEnabled(True)
-        QTimer.singleShot(5000, lambda: self.transcribe_status.setVisible(False))
+        self._voice_note(f"The recording could not be turned into text: {msg}", "status-err")
 
     def _toggle_recording(self, checked: bool):
         if checked:
@@ -1753,66 +1758,43 @@ class ChatWidget(QWidget):
     def _start_recording(self):
         try:
             import sounddevice as sd
-            import soundfile  # noqa: F401
         except ImportError:
-            QMessageBox.warning(
-                self,
-                "Missing dependency",
-                "Voice recording requires optional packages:\npip install sounddevice soundfile",
-            )
+            QMessageBox.warning(self, "Microphone", "Voice recording is not part of this version of MiniKeep.")
             self.btn_mic.setChecked(False)
             return
-
-        if not self._speech_model_agreed():
+        # The model loads while the user speaks, so the text is ready sooner.
+        if not self._start_transcriber():
             self.btn_mic.setChecked(False)
             return
 
         self._recorded_frames = []
-        self._sample_rate = 16000
-
-        def callback(indata, frames, _t, _status):
-            self._recorded_frames.append(indata.copy())
-
+        frames = self._recorded_frames
         try:
             self._stream = sd.InputStream(
-                samplerate=self._sample_rate,
-                channels=1,
-                dtype="float32",
-                callback=callback,
-            )
+                samplerate=16000, channels=1, dtype="float32",
+                callback=lambda data, *_: frames.append(data.copy()))
             self._stream.start()
         except sd.PortAudioError as e:
+            self._transcribe_worker.give(None)
             QMessageBox.warning(self, "Microphone", f"The microphone could not be opened: {e}")
             self.btn_mic.setChecked(False)
             return
-        fd, self._record_path = tempfile.mkstemp(suffix=".wav")
-        os.close(fd)
-        self.btn_mic.setText("Stop Rec")
-        self.transcribe_status.setText("Recording... click Stop Rec when finished.")
-        self.transcribe_status.setProperty("class", "status-err")
-        self.transcribe_status.style().unpolish(self.transcribe_status)
-        self.transcribe_status.style().polish(self.transcribe_status)
-        self.transcribe_status.setVisible(True)
+        self.btn_mic.setText("Stop")
+        self._voice_note("Recording. Press Stop when you have finished.", "status-err")
+
+    def _close_microphone(self):
+        self.btn_mic.setChecked(False)
+        self.btn_mic.setText("Voice")
+        self._stream.stop()
+        self._stream.close()
 
     def _stop_recording(self):
-        self.btn_mic.setText("Voice")
-        try:
-            self._stream.stop()
-            self._stream.close()
-        except Exception:
-            pass
-
-        if not getattr(self, "_recorded_frames", None):
-            self._delete_recording()
-            self.transcribe_status.setVisible(False)
+        self._close_microphone()
+        if not self._recorded_frames:
+            self._transcribe_worker.give(None)
+            self._voice_note("The microphone sent no sound.", "status-warn")
             return
-
-        import numpy as np
-        import soundfile as sf
-
-        audio = np.concatenate(self._recorded_frames, axis=0)
-        sf.write(self._record_path, audio, self._sample_rate)
-        self._transcribe_audio(self._record_path)
+        self._finish_recording(np.concatenate(self._recorded_frames)[:, 0])
 
     # ── System prompt & edit/regenerate ──────────────────────────────────────
 

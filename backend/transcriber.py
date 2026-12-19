@@ -205,11 +205,12 @@ class TranscribeWorker(QThread):
         self._model = model
         self._language = language
         self._tidy_with = tidy_with
-        self._recording: Optional[str] = None
+        self.tidies = tidy_with is not None
+        self._recording = None
         self._ready = threading.Event()
 
-    def give(self, recording: Optional[str]) -> None:
-        """Hand over the finished recording, or None to stop without text."""
+    def give(self, recording) -> None:
+        """Hand over a file or a 16 kHz array, or None to stop without text."""
         self._recording = recording
         self._ready.set()
 
@@ -227,7 +228,6 @@ class TranscribeWorker(QThread):
             # It can need over 1 GB, which the chat model should have back.
             del speech
         except Exception as e:
-            self._ready.wait()
             self.error.emit(str(e))
             return
         self.heard.emit(text)

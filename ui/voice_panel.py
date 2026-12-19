@@ -10,10 +10,7 @@ from PySide6.QtWidgets import (
 from backend import transcriber
 
 _NAMES = {"jw": "Javanese", "yue": "Cantonese", "zh": "Chinese (Mandarin)", "no": "Norwegian", "tl": "Filipino"}
-_DETAILS = {
-    "small": "Good for English, Spanish, French, German, Portuguese, Russian and Indonesian.",
-    "large-v3-turbo": "Better in almost every language. Slower, and needs about 2 GB of free memory while it listens.",
-}
+_DETAILS = {}
 
 
 def language_name(code: str) -> str:
