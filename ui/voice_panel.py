@@ -28,9 +28,7 @@ class _SpeechDownload(QThread):
 
     def run(self):
         try:
-            from faster_whisper import download_model
-
-            download_model(transcriber.MODELS[self.name].repo, cache_dir=str(transcriber._MODEL_DIR))
+            transcriber.download(self.name)
         except Exception as e:
             self.error = str(e)
 

@@ -49,9 +49,8 @@ def main():
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
 
-    manager = transcriber.WhisperManager()
     start = time.perf_counter()
-    manager.load(args.model)
+    speech = transcriber.SpeechToText(args.model)
     load_s = time.perf_counter() - start
     by_lang, taken = defaultdict(list), defaultdict(int)
     rng = np.random.default_rng(0)
@@ -65,9 +64,9 @@ def main():
             level = float(np.sqrt(np.mean(audio ** 2))) / 10 ** (args.noise / 20)
             audio = audio + rng.normal(0, level, audio.shape).astype(np.float32)
         code = _CODES.get(lang.split("_")[0], lang.split("_")[0])
-        guess = manager._model.detect_language(audio)[0]
+        guess = speech.detect_language(audio)
         start = time.perf_counter()
-        heard = manager.transcribe_file(audio, code)
+        heard = speech.transcribe(audio, code)
         took = time.perf_counter() - start
         want, got = plain(clip["text"]), plain(heard)
         by_lang[lang].append({
@@ -84,7 +83,7 @@ def main():
               f"words wrong {total(rs, 'word_errors') / total(rs, 'words'):6.1%}   "
               f"language found {total(rs, 'right_language')}/{len(rs)}")
     summary = {
-        "model": args.model, "clips": len(rows), "noise_db": args.noise, "load_s": round(load_s, 1),
+        "model": args.model, "device": speech.device, "clips": len(rows), "noise_db": args.noise, "load_s": round(load_s, 1),
         "letters_wrong": round(total(rows, "letter_errors") / total(rows, "letters"), 3),
         "language_found": f"{total(rows, 'right_language')}/{len(rows)}",
         "seconds_per_10s_of_speech": round(10 * total(rows, "took_s") / total(rows, "audio_s"), 1),
