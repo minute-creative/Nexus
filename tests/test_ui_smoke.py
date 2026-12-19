@@ -677,6 +677,47 @@ class TestMainWindowStartup:
         assert mw is not None
         mw.close()
 
+    def test_only_an_untouched_chat_is_dropped(self, tmp_path):
+        import itertools
+        mw = self._make_mw(tmp_path)
+        ids = itertools.count()
+        mw._sm.new_conversation = lambda: {
+            "id": f"c{next(ids)}", "title": "New Chat", "messages": [], "current_branch": "main",
+            "branches": {"main": {"name": "main", "messages": [], "fork_at": 0}},
+            "messages_by_branch": {"main": []}}
+        mw._new_chat()
+        mw._new_chat()
+        assert "c0" not in mw._all_convs and "c1" in mw._all_convs
+        # Custom instructions, and chats saved by an old version without branches, are kept.
+        mw._conv["messages_by_branch"]["main"] = [{"role": "system", "content": "Answer in French"}]
+        mw._new_chat()
+        assert "c1" in mw._all_convs
+        mw._all_convs["old"] = {"id": "old", "title": "Old", "messages": [{"role": "user", "content": "hi"}]}
+        mw._load_conversation("old")
+        mw._new_chat()
+        assert "old" in mw._all_convs
+        mw.close()
+
+    def test_every_settings_page_is_in_the_list(self):
+        from ui.settings_dialog import _SECTIONS, SettingsDialog
+        mm, sm, cm = _mock_managers()[:3]
+        dlg = SettingsDialog(mm, sm, cm)
+        listed = {name for _, names in _SECTIONS for name in names}
+        assert {dlg.tabs.tabText(i) for i in range(dlg.tabs.count())} <= listed
+
+    def test_compare_shows_the_answer_without_the_thinking(self, monkeypatch):
+        from types import SimpleNamespace
+        from ui import compare_window
+        monkeypatch.setattr(compare_window, "detect_system", lambda: None)
+        monkeypatch.setattr(compare_window, "auto_tune", lambda *a, **k: MagicMock())
+        mm = SimpleNamespace(is_loaded=lambda: False, load=lambda *a, **k: None, unload=lambda: None,
+                             stream=lambda *a: iter(["<thi", "nk>hmm</think>", "\n\nBaking", " soda"]))
+        worker = compare_window.CompareWorker(mm, ["a.gguf"], [], {})
+        shown = []
+        worker.text.connect(lambda _pane, text: shown.append(text))
+        worker.run()
+        assert "".join(shown) == "Baking soda"
+
     def test_all_phase_managers_created(self, tmp_path):
         mw = self._make_mw(tmp_path)
         assert hasattr(mw, '_tray')

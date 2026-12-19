@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from backend.auto_tuner import auto_tune
 from backend.hardware_detector import detect_system
+from backend.model_manager import ThinkSplitter
 
 _UPDATE_SECONDS = 0.05
 
@@ -72,31 +73,46 @@ class CompareWorker(QThread):
         )
         self.status.emit(pane, "Reading the question...")
         asked = time.monotonic()
-        first = None
+        started = None
+        first_word = None
         count = 0
         held: list[str] = []
         sent = asked
+        splitter = ThinkSplitter()
+
+        def show(parts: list[tuple]):
+            nonlocal first_word
+            for thinking, text in parts:
+                if thinking or not (first_word or text.strip()):
+                    continue
+                if first_word is None:
+                    first_word = time.monotonic()
+                    self.status.emit(pane, "Writing...")
+                    text = text.lstrip()
+                held.append(text)
+
         for chunk in self._mm.stream(self._messages, self._gen):
-            now = time.monotonic()
-            if first is None:
-                first = now
-                self.status.emit(pane, "Writing...")
+            if started is None:
+                started = time.monotonic()
+                self.status.emit(pane, "Thinking...")
             count += 1
-            held.append(chunk)
-            if now - sent >= _UPDATE_SECONDS:
+            show(splitter.feed(chunk))
+            if held and time.monotonic() - sent >= _UPDATE_SECONDS:
                 self.text.emit(pane, "".join(held))
-                held, sent = [], now
+                held.clear()
+                sent = time.monotonic()
             if self._stop:
                 break
+        show(splitter.flush())
         if held:
             self.text.emit(pane, "".join(held))
-        if first is None:
-            self.status.emit(pane, "The model returned no text")
+        if first_word is None:
+            self.status.emit(pane, "Stopped" if self._stop else "The model wrote no answer")
             return
-        writing = time.monotonic() - first
+        writing = time.monotonic() - started
         speed = f", {(count - 1) / writing:.1f} tokens/s" if count > 5 and writing > 0 else ""
         state = "Stopped" if self._stop else "Done"
-        self.status.emit(pane, f"{state}: first word after {first - asked:.1f} s{speed}")
+        self.status.emit(pane, f"{state}: answer began after {first_word - asked:.1f} s{speed}")
 
     def _restore(self, chat_model: dict):
         try:

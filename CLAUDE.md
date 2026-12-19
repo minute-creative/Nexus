@@ -128,8 +128,9 @@ Run this checklist before committing ANY code change. Every item must pass.
 16. Not passing `min_p` to llama-cpp — better quality filtering than top_k alone
 
 ## Style
-- Dark theme: zinc palette (#0d0d0f background, #f4f4f5 text, #27272a borders)
-- Accent color: user-configurable, default #2563eb
-- Font: system default, Cascadia Code/Consolas for code
+- Colours, fonts and sizes come from `ui/theme.py` (dark and light). Do not write colours in other files: use a `class` property, or `theme.current()` for HTML.
+- Fonts ship in `ui/assets/fonts`: Plus Jakarta Sans for headings, Inter for text, JetBrains Mono for code.
+- Replies are drawn by `ui/markdown_html.py`, which escapes everything the model writes.
+- The app shows "Local only", so nothing may go online unless the user starts it or it has a switch in `ui/privacy_panel.py`.
 - No emojis in code or comments
 - Minimal comments — only when the WHY is non-obvious

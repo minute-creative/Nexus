@@ -55,7 +55,6 @@ from backend.vault_exporter import export_bundle, import_bundle, BUNDLE_EXTENSIO
 from ui.batch_panel import BatchPanel
 from ui.scheduler_panel import SchedulerPanel
 from ui.finetune_panel import FinetunePanel
-from ui.model_marketplace import ModelMarketplace
 from ui.branch_visualizer import BranchVisualizer
 from ui.agent_panel import AgentPanel
 from backend.function_registry import FunctionRegistry
@@ -396,7 +395,7 @@ class MainWindow(QMainWindow):
         tools_menu.addSeparator()
         self._add_action(tools_menu, "Self-Dev Code Generator…", "Ctrl+Shift+G", self._open_codegen_panel)
         tools_menu.addSeparator()
-        self._add_action(tools_menu, "Model Marketplace…", "Ctrl+Shift+W", self._open_marketplace)
+        self._add_action(tools_menu, "Download Models…", "Ctrl+Shift+W", self._open_download)
         self._add_action(tools_menu, "Branch Tree…", "Ctrl+Shift+B", self._open_branch_tree)
         self._add_action(tools_menu, "Team Config…", "", self._open_team_config)
         self._web_ui_action = QAction("Local Web UI", self)
@@ -451,12 +450,6 @@ class MainWindow(QMainWindow):
         self._canvas_panel.setVisible(False)
         self._canvas_panel.closed.connect(lambda: self._canvas_panel.setVisible(False))
         layout.addWidget(self._canvas_panel)
-
-        # Model marketplace panel (hidden by default)
-        self._marketplace_panel = ModelMarketplace()
-        self._marketplace_panel.setVisible(False)
-        self._marketplace_panel.download_started.connect(self._on_marketplace_download)
-        layout.addWidget(self._marketplace_panel)
 
         # Agent panel (hidden by default)
         self._agent_panel_widget = AgentPanel(self._agent_runner, self._auto_mgr)
@@ -1565,14 +1558,6 @@ class MainWindow(QMainWindow):
         self._canvas_panel.setVisible(not self._canvas_panel.isVisible())
 
     # ── New feature handlers ──────────────────────────────────────────────────
-
-    def _open_marketplace(self):
-        self._marketplace_panel.setVisible(not self._marketplace_panel.isVisible())
-
-    def _on_marketplace_download(self, repo: str, _name: str = ""):
-        from ui.download_dialog import DownloadDialog
-        dlg = DownloadDialog(self._sm, self, initial_repo=repo)
-        dlg.exec()
 
     def _open_branch_tree(self):
         from ui.branch_visualizer import BranchVisualizer
