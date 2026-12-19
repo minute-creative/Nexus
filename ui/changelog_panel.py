@@ -202,7 +202,12 @@ class FoldersPanel(QGroupBox):
             row = QWidget()
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
-            label = QLabel(folder["path"])
+            path = Path(folder["path"])
+            # "Documents" is easier to read than the full path, which the tooltip still shows.
+            short = path.relative_to(Path.home()) if path.is_relative_to(Path.home()) else path
+            label = QLabel(str(short))
+            label.setToolTip(folder["path"])
+            label.setWordWrap(True)
             label.setTextFormat(Qt.PlainText)
             line.addWidget(label, 1)
             access = QComboBox()

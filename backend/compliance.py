@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-OUTBOUND_FEATURES = ["web_page_reader", "cloud_sync", "web_search"]
+OUTBOUND_FEATURES = ["web_page_reader", "cloud_sync", "web_search", "update_check"]
 
 OUTBOUND_REASONS = {
     "web_page_reader": "Outbound HTTP/browser fetches to external URLs are disabled.",
     "web_search": "The agent's web search tool is disabled.",
+    "update_check": "The check for a new version at startup is disabled.",
     "cloud_sync": "Automatic vault synchronization to Git or cloud folders is disabled.",
 }
 
@@ -54,7 +55,7 @@ def generate_report(sm, audit_log) -> str:
     date_range = f"{min(dates)} to {max(dates)}" if dates else "No entries recorded"
 
     lines = [
-        "# Nexus Compliance Report",
+        "# MiniKeep Compliance Report",
         "",
         f"- **Generated:** {now}",
         f"- **Compliance Mode:** {'ON (Strict Local Lockdown)' if comp_on else 'OFF'}",

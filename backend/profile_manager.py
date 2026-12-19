@@ -21,7 +21,7 @@ class Profile:
     memory_file: str = ""   # relative path under ~/.nexus/memory/
 
     def display_name(self) -> str:
-        return f"{self.icon} {self.name}"
+        return self.name
 
 
 _DEFAULTS: dict[str, Profile] = {

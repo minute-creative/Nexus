@@ -39,9 +39,9 @@ class ProfileSwitcher(QWidget):
         self._combo.currentIndexChanged.connect(self._on_changed)
         layout.addWidget(self._combo)
 
-        manage_btn = QPushButton("⚙")
-        manage_btn.setFixedSize(24, 24)
-        manage_btn.setFlat(True)
+        manage_btn = QPushButton("Edit")
+        manage_btn.setProperty("class", "ghost")
+        manage_btn.setAccessibleName("Manage profiles")
         manage_btn.setToolTip("Manage profiles")
         manage_btn.clicked.connect(self._open_manager)
         layout.addWidget(manage_btn)

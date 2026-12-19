@@ -1,9 +1,10 @@
+import copy
 from pathlib import Path
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout,
     QStatusBar, QInputDialog, QMessageBox, QFileDialog,
-    QMenu, QComboBox, QLabel,
+    QMenu, QLabel,
 )
 from PySide6.QtCore import Qt, QTimer, QByteArray, Signal
 from PySide6.QtGui import QKeySequence, QAction, QShortcut
@@ -65,6 +66,8 @@ from backend.active_window import ActiveWindowWatcher
 from backend.audit_log import AuditLog
 from backend.computer_use import ComputerUseRunner, ComputerUseWorker
 
+_SHORTCUT_HINT = "Ctrl+K  Search chats     Ctrl+/  Commands     Ctrl+N  New chat"
+
 
 class MainWindow(QMainWindow):
     memories_pending = Signal(int)
@@ -78,6 +81,7 @@ class MainWindow(QMainWindow):
         self._mcpm = mcp_manager
         self._pm = project_manager
         self._conv = None
+        self._untouched_chat = None
         self._browser_window = None
         self._all_convs = {}
         self._current_project_id = ""
@@ -229,7 +233,7 @@ class MainWindow(QMainWindow):
         self._new_chat()
         welcome = (
             "Hi! I'm MiniKeep.ai \u2014 your private, offline AI workstation.\n\n"
-            "Everything runs locally on your device. No data leaves your machine, ever.\n\n"
+            "The AI runs on this PC, and your chats and files stay here. Settings, Privacy lists everything that can go online.\n\n"
             "Here's what I can do:\n"
             "\u2022 **Answer questions** \u2014 just type anything\n"
             "\u2022 **Alt+Space** \u2014 open me from anywhere on your desktop\n"
@@ -269,6 +273,8 @@ class MainWindow(QMainWindow):
             app.setStyleSheet(qss)
         else:
             self.setStyleSheet(qss)
+        if hasattr(self, "chat"):
+            self.chat.refresh_theme()
 
     def _toggle_theme(self):
         current = self._sm.get("appearance.theme", "dark")
@@ -461,26 +467,11 @@ class MainWindow(QMainWindow):
         self.status = QStatusBar()
         self.setStatusBar(self.status)
 
-        # Offline / local badge (always green when model loaded — differentiator vs cloud AI)
-        self._offline_badge = QLabel("Local")
-        self._offline_badge.setProperty("class", "status-ok")
-        self._offline_badge.setToolTip("Model running locally — no internet required")
-        self._offline_badge.setVisible(False)
-        self.status.addPermanentWidget(self._offline_badge)
-
         # Rich model indicator: name · size · t/s
         self._model_indicator = QLabel()
         self._model_indicator.setProperty("class", "muted")
         self._model_indicator.setVisible(False)
         self.status.addPermanentWidget(self._model_indicator)
-
-        # Model quick-switcher
-        self._model_combo = QComboBox()
-        self._model_combo.setFixedWidth(200)
-        self._model_combo.setToolTip("Quick-switch model")
-        self._model_combo.setAccessibleName("Quick switch active AI model")
-        self._model_combo.currentTextChanged.connect(self._quick_switch_model)
-        self.status.addPermanentWidget(self._model_combo)
 
         # Sync status dot in status bar (signal connected after sync_manager is created)
         self._sync_dot = SyncStatusWidget()
@@ -490,7 +481,6 @@ class MainWindow(QMainWindow):
         # Profile switcher added after profile_manager is ready (see __init__)
         self._profile_switcher = None
 
-        self._refresh_model_combo()
         self._update_status()
 
         # Sidebar signals
@@ -522,7 +512,7 @@ class MainWindow(QMainWindow):
         self.sidebar.btn_update.clicked.connect(self._on_update_button)
         self.sidebar.folder_changed.connect(self._on_folder_changed)
 
-        self.chat.btn_browser.clicked.connect(self._open_browser)
+        self.chat.browser_requested.connect(self._open_browser)
         self.chat.title_changed.connect(self._on_title_changed)
         self.chat.thinking_bar.model_switch_requested.connect(self._on_picker_model_switch)
         self.chat.generation_state_changed.connect(
@@ -558,12 +548,11 @@ class MainWindow(QMainWindow):
             tps_str = ""
             if hasattr(self, "_last_tps") and self._last_tps > 0:
                 tps_str = f" · {self._last_tps:.0f} t/s"
-            self.status.showMessage(f"Model: {name}")
+            self.status.showMessage(_SHORTCUT_HINT)
             self.sidebar.set_model_label(f"● {name}")
             self.chat.thinking_bar.set_model(name)
             self._model_indicator.setText(f"{name}{size_str}{tps_str}")
             self._model_indicator.setVisible(True)
-            self._offline_badge.setVisible(True)
             if hasattr(self, '_tray'):
                 self._tray.set_status(f"Model: {name}")
         else:
@@ -573,10 +562,8 @@ class MainWindow(QMainWindow):
             self.sidebar.set_model_label("No model loaded")
             self.chat.thinking_bar.set_model("")
             self._model_indicator.setVisible(False)
-            self._offline_badge.setVisible(False)
             if hasattr(self, '_tray'):
                 self._tray.set_status("No model loaded")
-        self._refresh_model_combo()
         self._sync_picker_models()
 
     def _on_tps_updated(self, tps: float):
@@ -761,11 +748,9 @@ class MainWindow(QMainWindow):
                 dlg.setIcon(QMessageBox.Warning)
                 dlg.setText(msg)
                 dlg.setInformativeText(
-                    "Nexus prevented a crash by detecting low memory before loading.\n\n"
-                    "Options:\n"
-                    "• Reduce context window in Settings → Model\n"
-                    "• Try a smaller model (Q4 or fewer parameters)\n"
-                    "• Close other applications to free RAM"
+                    "Nothing was loaded, so your PC stays responsive.\n\n"
+                    "• Close other apps, then load the model again\n"
+                    "• Or choose a smaller model under Models"
                 )
                 dlg.exec()
             else:
@@ -794,29 +779,6 @@ class MainWindow(QMainWindow):
                 )
         QTimer.singleShot(60_000, _check_timeout)
 
-    def _refresh_model_combo(self):
-        self._model_combo.blockSignals(True)
-        self._model_combo.clear()
-        candidates = self._scan_model_paths()
-        cur = self._sm.get("model.path", "")
-        self._model_combo.addItem("— select model —")
-        for p in candidates:
-            self._model_combo.addItem(p.stem, str(p))
-        if cur:
-            idx = self._model_combo.findData(cur)
-            if idx >= 0:
-                self._model_combo.setCurrentIndex(idx)
-        self._model_combo.blockSignals(False)
-
-    def _quick_switch_model(self, text: str):
-        if text == "— select model —":
-            return
-        idx = self._model_combo.currentIndex()
-        path = self._model_combo.itemData(idx)
-        if not path or path == self._sm.get("model.path", ""):
-            return
-        self._load_model_with_autotune(path)
-
     # ── Conversations ─────────────────────────────────────────────────────────
 
     def _load_all_conversations(self):
@@ -836,8 +798,16 @@ class MainWindow(QMainWindow):
             filtered = list(self._all_convs.values())
         self.sidebar.load_conversations(filtered)
 
+    def _drop_if_empty(self) -> bool:
+        """Forget the open chat if it is exactly as _new_chat made it."""
+        conv = self._conv
+        if conv != self._untouched_chat or self.chat._turn is not None:
+            return False
+        self._all_convs.pop(conv["id"], None)
+        return True
+
     def _new_chat(self):
-        if self._conv:
+        if self._conv and not self._drop_if_empty():
             self._save_current()
         conv = self._sm.new_conversation()
         # Apply system prompt (project instructions → default)
@@ -854,6 +824,7 @@ class MainWindow(QMainWindow):
             conv["branches"]["main"]["messages"] = [{"role": "system", "content": sys_prompt}]
 
         self._conv = conv
+        self._untouched_chat = copy.deepcopy(conv)
         self._all_convs[conv["id"]] = conv
         self._apply_project_filter()
         self.chat.set_conversation(conv)
@@ -867,13 +838,16 @@ class MainWindow(QMainWindow):
     def _load_conversation(self, conv_id: str):
         if self._conv and self._conv["id"] == conv_id:
             return
-        if self._conv:
+        if self._conv and self._drop_if_empty():
+            self._apply_project_filter()
+        elif self._conv:
             self._save_current()
             self.chat.save_kv_before_switch()
         conv = self._all_convs.get(conv_id)
         if not conv:
             return
         self._conv = conv
+        self.sidebar.select_conversation(conv_id)
         self.chat.set_conversation(conv)
         self.sidebar.refresh_branches(conv)
 
@@ -1365,7 +1339,7 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
             self._sm.set("model.last_used", used_map)
-            self._refresh_model_combo()
+            self._sync_picker_models()
 
     # ── Drag-and-drop ─────────────────────────────────────────────────────────
 
@@ -1400,7 +1374,7 @@ class MainWindow(QMainWindow):
         label = PATTERN_LABELS.get(pattern, "content")
         action = suggest_action(pattern)
         self._tray.showMessage(
-            f"Nexus noticed a {label}",
+            f"MiniKeep noticed a {label}",
             action,
             timeout=4000,
         )
@@ -1552,7 +1526,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Vault Bundle",
             "nexus-bundle" + BUNDLE_EXTENSION,
-            f"Nexus Bundle (*{BUNDLE_EXTENSION})",
+            f"MiniKeep Bundle (*{BUNDLE_EXTENSION})",
         )
         if not path:
             return
@@ -1567,7 +1541,7 @@ class MainWindow(QMainWindow):
     def _import_vault_bundle(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import Vault Bundle", "",
-            f"Nexus Bundle (*{BUNDLE_EXTENSION});;All files (*)",
+            f"MiniKeep Bundle (*{BUNDLE_EXTENSION});;All files (*)",
         )
         if not path:
             return
@@ -1633,14 +1607,14 @@ class MainWindow(QMainWindow):
         layout.addLayout(btns)
 
         def do_export():
-            path, _ = QFileDialog.getSaveFileName(dlg, "Export Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            path, _ = QFileDialog.getSaveFileName(dlg, "Export Bundle", "", "MiniKeep Bundle (*.nexus_bundle)")
             if path:
                 result = self._team_config.export_bundle(Path(path))
                 from PySide6.QtWidgets import QMessageBox
                 QMessageBox.information(dlg, "Exported", f"Bundle saved.\nModels: {result['model_configs']}\nVault entries: {result['vault_entries']}")
 
         def do_import():
-            path, _ = QFileDialog.getOpenFileName(dlg, "Import Bundle", "", "Nexus Bundle (*.nexus_bundle)")
+            path, _ = QFileDialog.getOpenFileName(dlg, "Import Bundle", "", "MiniKeep Bundle (*.nexus_bundle)")
             if path:
                 result = self._team_config.import_bundle(Path(path))
                 from PySide6.QtWidgets import QMessageBox

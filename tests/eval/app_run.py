@@ -15,15 +15,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import psutil
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QApplication, QMessageBox
 
+from backend import crash_reporter
 from backend.context_manager import ContextManager
 from backend.mcp_client import MCPManager
 from backend.model_manager import ModelManager
 from backend.project_system import ProjectManager
 from config.settings_manager import SettingsManager
 from ui.main_window import MainWindow
-from ui.theme import app_stylesheet
+from ui.theme import app_stylesheet, load_fonts
 
 LIMIT_MB = 300
 
@@ -34,6 +36,15 @@ def main():
     p.add_argument("--shots")
     a = p.parse_args()
     app = QApplication([])
+    crash_reporter.clear_crash_report()
+
+    def popup(box, *texts):
+        # Nobody is there to press OK, so a pop-up would hang the run.
+        print("POP-UP:", box.text() if isinstance(box, QMessageBox) else texts, flush=True)
+        os._exit(1)
+
+    QMessageBox.exec = QMessageBox.warning = QMessageBox.critical = popup
+    load_fonts()
     app.setStyleSheet(app_stylesheet("dark", "#8B5CF6", 14))
     settings = SettingsManager()
     settings.set("first_run_complete", True)
@@ -47,6 +58,8 @@ def main():
         end = time.monotonic() + (timeout if until else seconds)
         while time.monotonic() < end and not (until and until()):
             app.processEvents()
+            # Deleted widgets are only freed here, because this is not the normal event loop.
+            app.sendPostedEvents(None, QEvent.DeferredDelete)
             time.sleep(0.01)
         assert not until or until(), "timed out"
 
@@ -83,7 +96,7 @@ def main():
     shot(dialog, "agent-changes")
     dialog.close()
     ok = peak <= LIMIT_MB
-    print(f"{'PASS' if ok else 'FAIL'}: {peak:.0f} MB of {LIMIT_MB} MB without a model")
+    print(f"{'PASS' if ok else 'FAIL'}: {peak:.0f} MB of {LIMIT_MB} MB without a model", flush=True)
 
     if a.models:
         window._new_chat()
@@ -93,9 +106,9 @@ def main():
         note("with the model")
         chat = window.chat
         for question in ("In two sentences, why is the sky blue?", "Now say it for a child."):
-            count = len(window._conv["messages"])
             chat.send_message(question)
-            spin(until=lambda: chat._turn is None and len(window._conv["messages"]) == count + 2)
+            spin(until=lambda: chat._turn is None, timeout=120)
+            assert window._conv["messages"][-1]["role"] == "assistant", "no reply was stored"
             print(f"  asked: {question}\n  reply: {window._conv['messages'][-1]['content'][:160]!r}\n  read {model.last_read}")
         spin(8)
         print("  title:", window._conv["title"])

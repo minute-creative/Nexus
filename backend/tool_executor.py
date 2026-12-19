@@ -249,6 +249,8 @@ def web_search(query: str, num_results: int = 5) -> str:
     from backend.compliance import is_enabled
     if is_enabled(_settings):
         return "Web search is off because Compliance Mode is on."
+    if _settings is not None and _settings.get("agent.web_search", False) is not True:
+        return "Web search is off. The user can turn it on in Settings, Privacy."
     num_results = max(1, min(10, int(num_results)))
     result = _search_ddg_html(query, num_results)
     if result:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mimetypes
+import re
 from pathlib import Path
 
 
@@ -67,16 +68,17 @@ def is_indexable(path: Path) -> bool:
     }
 
 
-def chunk_text(text: str, chunk_size: int = 400, overlap: int = 50) -> list[str]:
-    """Split *text* into overlapping word-based chunks."""
-    if not text:
-        return []
-    words = text.split()
+def chunk_text(text: str, chunk_size: int = 150, overlap: int = 30) -> list[str]:
+    """Split *text* into overlapping pieces of *chunk_size* words, keeping its lines.
+
+    150 words fit in the 256 tokens that the meaning-search model reads. Text without
+    spaces, such as Chinese or encoded data, is counted in pieces of 12 characters.
+    """
+    words = [m.span() for m in re.finditer(r"\S{1,12}", text)]
     chunks = []
-    i = 0
-    while i < len(words):
-        chunk = " ".join(words[i : i + chunk_size])
-        if chunk:
-            chunks.append(chunk)
-        i += chunk_size - overlap
+    for i in range(0, len(words), chunk_size - overlap):
+        last = min(i + chunk_size, len(words))
+        chunks.append(text[words[i][0]:words[last - 1][1]])
+        if last == len(words):
+            break
     return chunks

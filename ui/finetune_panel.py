@@ -480,7 +480,7 @@ class FinetunePanel(QWidget):
         if out:
             self._log.appendPlainText(out)
         if rc == 0:
-            self._log.appendPlainText("Installation complete. Restart Nexus to enable training.")
+            self._log.appendPlainText("Installation complete. Restart MiniKeep to enable training.")
         else:
             self._log.appendPlainText(f"Install failed:\n{err}")
 

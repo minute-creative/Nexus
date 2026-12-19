@@ -12,11 +12,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# Force TF-IDF fallback for all tests — avoids downloading the SBERT model from HuggingFace
-import backend.embedding_engine as _ee
-_ee._USE_SBERT = False
-_ee._model = None
-
 
 # ── Settings Manager ─────────────────────────────────────────────────────────
 
@@ -703,30 +698,30 @@ class TestMemoryGuard:
 
 class TestTheme:
     def test_dark_stylesheet_returns_string(self):
-        from ui.theme import stylesheet
-        s = stylesheet()
+        from ui.theme import app_stylesheet
+        s = app_stylesheet()
         assert isinstance(s, str)
         assert len(s) > 100
 
     def test_light_stylesheet_returns_string(self):
-        from ui.theme import stylesheet_light
-        s = stylesheet_light()
+        from ui.theme import app_stylesheet
+        s = app_stylesheet("light")
         assert isinstance(s, str)
         assert len(s) > 100
 
     def test_light_uses_light_background(self):
-        from ui.theme import stylesheet_light
-        s = stylesheet_light()
-        assert "#f5f6fa" in s.lower()
+        from ui.theme import app_stylesheet
+        s = app_stylesheet("light")
+        assert "#f4f5fa" in s.lower()
 
     def test_dark_uses_dark_background(self):
-        from ui.theme import stylesheet
-        s = stylesheet()
-        assert "0b0b10" in s.lower()
+        from ui.theme import app_stylesheet
+        s = app_stylesheet()
+        assert "#10131b" in s.lower()
 
     def test_accent_applied_to_light(self):
-        from ui.theme import stylesheet_light
-        s = stylesheet_light(accent="#7c3aed")
+        from ui.theme import app_stylesheet
+        s = app_stylesheet("light", accent="#7c3aed")
         assert "7c3aed" in s.lower()
 
     def test_get_system_theme_returns_valid(self):
@@ -1376,25 +1371,19 @@ class TestDocumentParser:
 
 
 class TestEmbeddingEngine:
-    def test_embed_returns_list(self):
-        from backend.embedding_engine import embed
-        v = embed("hello world")
-        assert isinstance(v, list) and len(v) > 0
+    def test_without_the_model_nothing_is_embedded_or_downloaded(self, tmp_path, monkeypatch):
+        from backend import embedding_engine
+        monkeypatch.setattr(embedding_engine, "model_path", lambda: tmp_path / "none.gguf")
+        monkeypatch.setitem(sys.modules, "llama_cpp", None)
+        assert embedding_engine.embed("hello world") == []
 
-    def test_embed_empty_returns_empty(self):
-        from backend.embedding_engine import embed
-        assert embed("") == []
-
-    def test_cosine_identical(self):
-        from backend.embedding_engine import cosine_similarity
-        v = [1.0, 0.0, 0.0]
-        assert abs(cosine_similarity(v, v) - 1.0) < 1e-6
-
-    def test_cosine_orthogonal(self):
-        from backend.embedding_engine import cosine_similarity
-        a = [1.0, 0.0]
-        b = [0.0, 1.0]
-        assert abs(cosine_similarity(a, b)) < 1e-6
+    def test_a_damaged_download_is_deleted(self, tmp_path, monkeypatch):
+        from backend import embedding_engine
+        monkeypatch.setattr(embedding_engine, "model_path", lambda: tmp_path / "model.gguf")
+        download = tmp_path / "model.gguf.new"
+        download.write_bytes(b"not the model")
+        assert embedding_engine.install(download) is False
+        assert not download.exists() and not embedding_engine.is_installed()
 
 
 class TestVectorStore:
@@ -2043,7 +2032,7 @@ class TestVadDetector:
         vad = VadDetector()
         # 160 samples of near-zero audio (silence)
         silent = struct.pack("<160h", *([0] * 160))
-        assert vad.is_speech(silent, 16000) is False
+        assert vad.is_speech(silent) is False
 
     def test_rms_loud_is_speech(self):
         import struct
@@ -2051,7 +2040,7 @@ class TestVadDetector:
         vad = VadDetector()
         # 160 samples at max amplitude → RMS well above threshold
         loud = struct.pack("<160h", *([32000] * 160))
-        assert vad.is_speech(loud, 16000) is True
+        assert vad.is_speech(loud) is True
 
     def test_threshold_configurable(self):
         from backend.vad_detector import VadDetector
@@ -2063,7 +2052,7 @@ class TestVadDetector:
         from backend.vad_detector import VadDetector
         vad = VadDetector()
         data = struct.pack("<160h", *([1000] * 160))
-        result = vad.is_speech(data, 16000)
+        result = vad.is_speech(data)
         assert isinstance(result, bool)
 
 

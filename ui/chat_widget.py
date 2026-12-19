@@ -1,6 +1,7 @@
 """Main chat surface: welcome screen, markdown stream, async KV/inference, composer."""
 import base64
 import json
+import math
 import os
 import re
 import tempfile
@@ -14,10 +15,13 @@ from PySide6.QtCore import (
     QThread,
     QTimer,
     Qt,
+    QUrl,
     Signal,
 )
 from PySide6.QtGui import (
     QColor,
+    QCursor,
+    QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
     QKeyEvent,
@@ -37,6 +41,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -45,6 +50,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTextBrowser,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -52,179 +58,12 @@ from PySide6.QtWidgets import (
 from backend.context_manager import ContextManager, for_template
 from backend.model_manager import InferenceWorker, THINKING_MODES, apply_thinking_mode, split_thinking
 from backend.persona_engine import add_memories
-from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
+from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker, is_downloaded
 from backend.win_notifications import send_toast, should_notify
+from ui.markdown_html import code_blocks, to_html
 
-# ── Syntax highlighting (single-pass tokenizer) ──────────────────────────────
-
-_CLR = {
-    "keyword": "#c792ea",
-    "string": "#c3e88d",
-    "comment": "#6b7280",
-    "number": "#f78c6c",
-}
-
-_KW_MAP = {
-    "python": (
-        "def", "class", "import", "from", "return", "if", "elif", "else",
-        "for", "while", "try", "except", "finally", "with", "as", "pass",
-        "break", "continue", "lambda", "yield", "async", "await", "True",
-        "False", "None", "and", "or", "not", "in", "is",
-    ),
-    "javascript": (
-        "function", "const", "let", "var", "return", "if", "else", "for",
-        "while", "try", "catch", "finally", "class", "import", "export",
-        "from", "async", "await", "new", "this", "typeof", "instanceof",
-        "true", "false", "null", "undefined",
-    ),
-    "typescript": (
-        "function", "const", "let", "var", "return", "if", "else", "for",
-        "while", "try", "catch", "finally", "class", "import", "export",
-        "from", "async", "await", "new", "this", "typeof", "interface",
-        "type", "enum", "true", "false", "null", "undefined",
-    ),
-    "bash": (
-        "if", "then", "else", "fi", "for", "do", "done", "while", "case",
-        "esac", "function", "return", "echo", "export", "source", "cd",
-        "ls", "mkdir", "rm", "cp", "mv",
-    ),
-}
-
-_KW_SETS = {k: set(v) for k, v in _KW_MAP.items()}
-_RE_TOKEN_HASH = re.compile(
-    r'(?P<comment>#[^\n]*)'
-    r'|(?P<dstr>"(?:[^"\\]|\\.)*")'
-    r"|(?P<sstr>'(?:[^'\\]|\\.)*')"
-    r'|(?P<num>\b\d+(?:\.\d+)?\b)'
-    r'|(?P<ident>\b[A-Za-z_][A-Za-z0-9_]*\b)'
-)
-_RE_TOKEN_SLASH = re.compile(
-    r'(?P<block_comment>/\*.*?\*/)'
-    r'|(?P<comment>//[^\n]*)'
-    r'|(?P<dstr>"(?:[^"\\]|\\.)*")'
-    r"|(?P<sstr>'(?:[^'\\]|\\.)*')"
-    r'|(?P<num>\b\d+(?:\.\d+)?\b)'
-    r'|(?P<ident>\b[A-Za-z_][A-Za-z0-9_]*\b)',
-    re.DOTALL,
-)
-_RE_TOKEN_GENERIC = re.compile(
-    r'(?P<dstr>"(?:[^"\\]|\\.)*")'
-    r"|(?P<sstr>'(?:[^'\\]|\\.)*')"
-    r'|(?P<num>\b\d+(?:\.\d+)?\b)'
-    r'|(?P<ident>\b[A-Za-z_][A-Za-z0-9_]*\b)'
-)
-
-
-def _highlight(code: str, lang: str) -> str:
-    lang = lang.lower().strip()
-    h = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    kw_set = _KW_SETS.get(lang, set())
-    if lang in ("python", "bash", ""):
-        pat = _RE_TOKEN_HASH
-    elif lang in ("javascript", "typescript", "java", "c", "cpp", "go", "rust"):
-        pat = _RE_TOKEN_SLASH
-    else:
-        pat = _RE_TOKEN_GENERIC
-
-    def _repl(m):
-        kind = m.lastgroup
-        txt = m.group(0)
-        if kind in ("comment", "block_comment"):
-            return f'<span style="color:{_CLR["comment"]}">{txt}</span>'
-        if kind in ("dstr", "sstr"):
-            return f'<span style="color:{_CLR["string"]}">{txt}</span>'
-        if kind == "num":
-            return f'<span style="color:{_CLR["number"]}">{txt}</span>'
-        if kind == "ident" and txt in kw_set:
-            return f'<span style="color:{_CLR["keyword"]};font-weight:bold">{txt}</span>'
-        return txt
-
-    h = pat.sub(_repl, h)
-    return h.replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
-
-
-_RE_CODE_BLOCK = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
-_RE_INLINE_CODE = re.compile(r"`([^`\n]+)`")
-_RE_BOLD_ITALIC = re.compile(r"\*\*\*(.+?)\*\*\*")
-_RE_BOLD = re.compile(r"\*\*(.+?)\*\*")
-_RE_ITALIC = re.compile(r"\*(.+?)\*")
-_RE_H3 = re.compile(r"^#{3}\s+(.+)$", re.MULTILINE)
-_RE_H2 = re.compile(r"^#{2}\s+(.+)$", re.MULTILINE)
-_RE_H1 = re.compile(r"^#{1}\s+(.+)$", re.MULTILINE)
-_RE_HR = re.compile(r"^---$", re.MULTILINE)
-_RE_TABLE = re.compile(r"(\|.+\|\n)+")
-_RE_TABLE_SEP = re.compile(r"^\|[-| ]+\|$")
-_RE_UL = re.compile(r"((?:^[-*]\s+.+$\n?)+)", re.MULTILINE)
-_RE_UL_ITEMS = re.compile(r"^[-*]\s+(.+)$", re.MULTILINE)
-_RE_OL = re.compile(r"((?:^\d+\.\s+.+$\n?)+)", re.MULTILINE)
-_RE_OL_ITEMS = re.compile(r"^\d+\.\s+(.+)$", re.MULTILINE)
-_RE_DOUBLE_NL = re.compile(r"\n{2,}")
-
-
-def _md_to_html(text: str) -> str:
-    def _code_block(m):
-        lang, code = m.group(1) or "", m.group(2)
-        hl = _highlight(code, lang)
-        lb = f'<span style="color:#9CA0B6;font-size:11px;font-weight:600">{lang or "code"}</span>'
-        return (
-            '<div style="background:#07080D;border:1px solid #212332;border-radius:10px;margin:8px 0;padding:0">'
-            f'<div style="background:#181A25;padding:5px 12px;border-bottom:1px solid #212332">{lb}</div>'
-            '<pre style="margin:0;padding:12px;font-family:\'Cascadia Code\',Consolas,monospace;font-size:13px;'
-            f'line-height:1.5;overflow-x:auto;white-space:pre-wrap">{hl}</pre></div>'
-        )
-
-    text = _RE_CODE_BLOCK.sub(_code_block, text)
-    text = _RE_INLINE_CODE.sub(
-        r'<code style="background:#181A25;border:1px solid #212332;border-radius:4px;'
-        r'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;color:#67E8F9">\1</code>',
-        text,
-    )
-    text = _RE_BOLD_ITALIC.sub(r"<b><em>\1</em></b>", text)
-    text = _RE_BOLD.sub(r"<b>\1</b>", text)
-    text = _RE_ITALIC.sub(r"<em>\1</em>", text)
-    text = _RE_H3.sub(r'<h3 style="margin:12px 0 4px">\1</h3>', text)
-    text = _RE_H2.sub(r'<h2 style="margin:14px 0 6px">\1</h2>', text)
-    text = _RE_H1.sub(r'<h1 style="margin:16px 0 8px">\1</h1>', text)
-    text = _RE_HR.sub('<hr style="border:none;border-top:1px solid #212332;margin:12px 0">', text)
-
-    def _table(m):
-        rows = m.group(0).strip().split("\n")
-        html = '<table style="border-collapse:collapse;width:100%;margin:8px 0">'
-        for i, row in enumerate(rows):
-            if _RE_TABLE_SEP.match(row.strip()):
-                continue
-            cells = [c.strip() for c in row.strip().strip("|").split("|")]
-            tag = "th" if i == 0 else "td"
-            st = "background:#181A25;font-weight:600" if i == 0 else "background:#0B0B10"
-            style = f'style="border:1px solid #212332;padding:6px 12px;text-align:left;{st}"'
-            html += "<tr>" + "".join(f"<{tag} {style}>{c}</{tag}>" for c in cells) + "</tr>"
-        return html + "</table>"
-
-    text = _RE_TABLE.sub(_table, text)
-
-    def _ul(m):
-        items = _RE_UL_ITEMS.findall(m.group(0))
-        return (
-            '<ul style="margin:4px 0;padding-left:20px">'
-            + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items)
-            + "</ul>"
-        )
-
-    text = _RE_UL.sub(_ul, text)
-
-    def _ol(m):
-        items = _RE_OL_ITEMS.findall(m.group(0))
-        return (
-            '<ol style="margin:4px 0;padding-left:20px">'
-            + "".join(f'<li style="margin:2px 0">{i}</li>' for i in items)
-            + "</ol>"
-        )
-
-    text = _RE_OL.sub(_ol, text)
-    text = _RE_DOUBLE_NL.sub("</p><p>", text)
-    text = text.replace("\n", "<br>")
-    return f'<p style="margin:0;line-height:1.6">{text}</p>'
-
+# Width of the chat column. Longer lines are hard to read.
+_COLUMN = 768
 
 # ── Effort / model popover ───────────────────────────────────────────────────
 
@@ -384,10 +223,10 @@ class ModelEffortPicker(QWidget):
             "max": "Deep",
         }
         eff = effort_names.get(self._current_effort, "Thorough")
-        self._btn.setText(f"{model}  |  Depth: {eff}")
+        self._btn.setText(f"{model}  ·  {eff}")
 
     def set_model(self, name: str):
-        self._current_model = name
+        self._current_model = name.removesuffix(".gguf")
         self._update_label()
 
     def set_models(self, models: list):
@@ -529,10 +368,11 @@ class MessageBubble(QFrame):
         self.img_label.setVisible(False)
         self._syncing_height = False
         self.content = QTextBrowser()
-        self.content.setOpenExternalLinks(True)
+        self.content.setOpenLinks(False)
+        self.content.anchorClicked.connect(self._open_link)
         self.content.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.content.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.content.setStyleSheet("background:transparent;border:none;")
+        self.content.setStyleSheet("background:transparent;border:none;padding:0;")
         self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         self.content.document().documentLayout().documentSizeChanged.connect(self._sync_doc_height)
 
@@ -548,7 +388,6 @@ class MessageBubble(QFrame):
             card = QFrame()
             card.setProperty("class", "bubble-user")
             card.setMaximumWidth(640)
-            card.setMinimumWidth(140)
             cl = QVBoxLayout(card)
             cl.setContentsMargins(16, 11, 16, 11)
             cl.setSpacing(6)
@@ -683,10 +522,10 @@ class MessageBubble(QFrame):
             doc = self.content.document()
             if self.role == "user":
                 ideal = doc.idealWidth() + 18
-                target_w = min(600, max(120, int(ideal)))
+                target_w = min(540, max(24, int(ideal)))
                 if self.content.minimumWidth() != target_w:
                     self.content.setFixedWidth(target_w)
-            h = int(doc.size().height()) + 8
+            h = math.ceil(doc.size().height()) + 4
             self.content.setFixedHeight(max(26, h))
         finally:
             self._syncing_height = False
@@ -694,6 +533,16 @@ class MessageBubble(QFrame):
     def _toggle_think(self, checked: bool):
         self.think_browser.setVisible(checked)
         self.btn_think.setText("v Hide reasoning" if checked else "> Show reasoning")
+
+    def _open_link(self, url: QUrl):
+        if url.scheme() == "copy":
+            QApplication.clipboard().setText(code_blocks(self._full_text)[int(url.path())])
+            QToolTip.showText(QCursor.pos(), "Copied", self)
+        elif url.scheme() in ("http", "https"):
+            QDesktopServices.openUrl(url)
+
+    def refresh_theme(self):
+        self.content.setHtml(to_html(self._full_text))
 
     def _copy(self):
         QApplication.clipboard().setText(self._full_text)
@@ -706,7 +555,7 @@ class MessageBubble(QFrame):
 
     def set_full_text(self, text: str):
         self._text_parts = [text] if text else []
-        self.content.setHtml(_md_to_html(self._full_text))
+        self.content.setHtml(to_html(self._full_text))
 
     def append_text(self, token: str):
         self._text_parts.append(token)
@@ -720,7 +569,7 @@ class MessageBubble(QFrame):
 
     def _flush_render(self):
         if self._pending_render:
-            self.content.setHtml(_md_to_html(self._full_text))
+            self.content.setHtml(to_html(self._full_text))
             self._pending_render = False
         if self._pending_think_render:
             self.think_browser.setPlainText(self._think_text)
@@ -952,6 +801,32 @@ class _SaveKVWorker(QThread):
 
 # ── Welcome screen ──────────────────────────────────────────────────────────
 
+class _StarterCard(QPushButton):
+    """A button with a title and a wrapping description, which a plain button would cut off."""
+
+    def __init__(self, title: str, text: str):
+        super().__init__()
+        self.setProperty("class", "card-btn")
+        self.setMinimumHeight(74)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName(f"{title}. {text}")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(16, 12, 16, 12)
+        column.setSpacing(4)
+        for words, kind in ((title, "card-title"), (text, "muted")):
+            label = QLabel(words)
+            label.setWordWrap(True)
+            label.setProperty("class", kind)
+            label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            column.addWidget(label)
+
+    def sizeHint(self):
+        return self.layout().sizeHint()
+
+    def minimumSizeHint(self):
+        return self.layout().minimumSize()
+
+
 class WelcomeScreen(QWidget):
     prompt_clicked = Signal(str)
     open_files_requested = Signal()
@@ -959,8 +834,15 @@ class WelcomeScreen(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        outer_wrap = QVBoxLayout(self)
-        outer_wrap.setContentsMargins(32, 36, 32, 24)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        page = QWidget()
+        scroll.setWidget(page)
+        whole = QVBoxLayout(self)
+        whole.setContentsMargins(0, 0, 0, 0)
+        whole.addWidget(scroll)
+        outer_wrap = QVBoxLayout(page)
+        outer_wrap.setContentsMargins(0, 24, 0, 16)
         outer_wrap.setSpacing(0)
         outer_wrap.addStretch(2)
 
@@ -968,8 +850,7 @@ class WelcomeScreen(QWidget):
         center_row.addStretch(1)
 
         box = QWidget()
-        box.setMaximumWidth(720)
-        box.setMinimumWidth(460)
+        self.column = box
         layout = QVBoxLayout(box)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -981,13 +862,12 @@ class WelcomeScreen(QWidget):
         logo.setStyleSheet("background: transparent;")
         layout.addWidget(logo)
 
-        title = QLabel("MiniKeep<span style='color:#8B5CF6;'>.ai</span>")
-        title.setTextFormat(Qt.RichText)
+        title = QLabel("What are we working on today?")
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size: 32px; font-weight: 700; letter-spacing: -0.04em; background: transparent;")
+        title.setProperty("class", "hero")
         layout.addWidget(title)
 
-        sub = QLabel("Your private AI workstation on Windows. Persistent KV context, local files, and branching.")
+        sub = QLabel("Your private AI on Windows. Remembers what you like, reads your files, and lets you try different answers.")
         sub.setAlignment(Qt.AlignCenter)
         sub.setProperty("class", "muted")
         sub.setWordWrap(True)
@@ -995,44 +875,32 @@ class WelcomeScreen(QWidget):
 
         layout.addSpacing(14)
 
-        suggestions = [
-            ("Help me write a clear email to...", "Draft an email", "Write a polite, concise message"),
-            ("Explain this topic simply: ", "Explain a topic", "Break down complex ideas clearly"),
-            ("Summarize the key takeaways from this text:\n\n", "Summarize notes", "Turn long text into bullet points"),
-            ("Help me write a Python script that ", "Write code", "Generate clean local Python scripts"),
+        starters = [
+            ("Write or reply to an email", "Turn rough points into a clear, polite message.",
+             "Help me write a clear email to..."),
+            ("Summarize notes or a meeting", "Pull out key decisions, dates, and next steps.",
+             "Summarize the key decisions, dates and next steps from this text:\n\n"),
+            ("Explain something simply", "Break down a tricky topic with real examples.",
+             "Explain this topic simply, with an example: "),
+            ("Write or fix code", "Build a script, debug an error, or clean up code.",
+             "Help me write a Python script that "),
+            ("Ask about a local PDF or file", "Search your folders and pull out facts.",
+             self.open_files_requested),
+            ("Compare two ideas side by side", "Try two different answers to the same question.",
+             self.open_branches_requested),
         ]
         grid = QGridLayout()
-        grid.setSpacing(10)
-        for idx, (prompt, label, desc) in enumerate(suggestions):
-            btn = QPushButton(f"{label}\n{desc}")
-            btn.setProperty("class", "card-btn")
-            btn.setMinimumHeight(74)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setAccessibleName(f"Starter prompt: {label}")
-            btn.clicked.connect(lambda _, p=prompt: self.prompt_clicked.emit(p))
+        grid.setSpacing(12)
+        for idx, (label, desc, target) in enumerate(starters):
+            btn = _StarterCard(label, desc)
+            if isinstance(target, str):
+                btn.clicked.connect(lambda _, p=target: self.prompt_clicked.emit(p))
+            else:
+                btn.clicked.connect(lambda _, s=target: s.emit())
             grid.addWidget(btn, idx // 2, idx % 2)
         layout.addLayout(grid)
 
-        disc_row = QHBoxLayout()
-        disc_row.setSpacing(10)
-        btn_files = QPushButton("Drop a PDF — ask it anything\nSearch indexed folders and local files")
-        btn_files.setProperty("class", "card-btn")
-        btn_files.setMinimumHeight(64)
-        btn_files.setCursor(Qt.PointingHandCursor)
-        btn_files.setAccessibleName("Open document library and file chat")
-        btn_files.clicked.connect(self.open_files_requested.emit)
-        disc_row.addWidget(btn_files)
-
-        btn_branches = QPushButton("Explore multiple answers — try branching\nCompare alternative drafts side by side")
-        btn_branches.setProperty("class", "card-btn")
-        btn_branches.setMinimumHeight(64)
-        btn_branches.setCursor(Qt.PointingHandCursor)
-        btn_branches.setAccessibleName("Open conversation branch tree")
-        btn_branches.clicked.connect(self.open_branches_requested.emit)
-        disc_row.addWidget(btn_branches)
-        layout.addLayout(disc_row)
-
-        center_row.addWidget(box, 1)
+        center_row.addWidget(box)
         center_row.addStretch(1)
         outer_wrap.addLayout(center_row)
         outer_wrap.addStretch(3)
@@ -1046,18 +914,17 @@ class ChatInput(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setPlaceholderText(
-            "Message MiniKeep.ai... (Enter to send, Shift+Enter for new line)\n"
-            "Drop an image or voice note here to attach"
+            "Message MiniKeep.ai... Drop an image or voice note to attach"
         )
         self.setAccessibleName("Message composer")
-        self.setMaximumHeight(120)
-        self.setMinimumHeight(44)
         self.document().contentsChanged.connect(self._resize)
+        self._resize()
         self.setAcceptDrops(True)
 
     def _resize(self):
-        h = min(120, max(44, self.document().size().height() + 20))
-        self.setFixedHeight(int(h))
+        # A plain text document measures its height in lines.
+        lines = self.document().size().height()
+        self.setFixedHeight(int(min(180, max(52, lines * self.fontMetrics().lineSpacing() + 20))))
 
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key_Return and not (event.modifiers() & Qt.ShiftModifier):
@@ -1097,6 +964,7 @@ class ChatWidget(QWidget):
     memories_pending = Signal(int)
     open_files_requested = Signal()
     open_branches_requested = Signal()
+    browser_requested = Signal()
     slash_command_requested = Signal(str, str)  # (command, arg)
 
     def __init__(self, model_manager, context_manager: ContextManager, settings_manager, mcp_manager, parent=None):
@@ -1171,9 +1039,10 @@ class ChatWidget(QWidget):
 
         tbl.addStretch()
 
-        self._privacy_chip = QLabel("Local only")
+        self._privacy_chip = QLabel()
         self._privacy_chip.setAccessibleName("Privacy status indicator")
-        tbl.addWidget(self._privacy_chip)
+        self._privacy_chip.setProperty("class", "local-pill")
+        tbl.addWidget(self._privacy_chip, 0, Qt.AlignVCenter)
         api_on = bool(
             self._sm.get("api_server.enabled", False)
             if isinstance(self._sm.get("api_server.enabled", False), bool)
@@ -1202,20 +1071,15 @@ class ChatWidget(QWidget):
         btn_sys.clicked.connect(self._edit_system_prompt)
         tbl.addWidget(btn_sys)
 
-        self.btn_export = QPushButton("Export")
-        self.btn_export.setProperty("class", "chip")
-        self.btn_export.setFixedHeight(30)
-        self.btn_export.setToolTip("Export conversation to Markdown or PDF")
-        self.btn_export.setAccessibleName("Export conversation")
-        self.btn_export.clicked.connect(self._export_conversation)
-        tbl.addWidget(self.btn_export)
-
-        self.btn_browser = QPushButton("Browser")
-        self.btn_browser.setProperty("class", "chip")
-        self.btn_browser.setFixedHeight(30)
-        self.btn_browser.setToolTip("Open local browser reader tool")
-        self.btn_browser.setAccessibleName("Open browser tool")
-        tbl.addWidget(self.btn_browser)
+        btn_more = QPushButton("More")
+        btn_more.setProperty("class", "chip")
+        btn_more.setFixedHeight(28)
+        btn_more.setAccessibleName("More actions for this chat")
+        menu = QMenu(btn_more)
+        menu.addAction("Export this chat...", self._export_conversation)
+        menu.addAction("Read a web page...", self.browser_requested.emit)
+        btn_more.setMenu(menu)
+        tbl.addWidget(btn_more)
 
         layout.addWidget(topbar)
 
@@ -1274,7 +1138,7 @@ class ChatWidget(QWidget):
         self._welcome.prompt_clicked.connect(self._on_suggestion)
         self._welcome.open_files_requested.connect(self.open_files_requested.emit)
         self._welcome.open_branches_requested.connect(self.open_branches_requested.emit)
-        layout.addWidget(self._welcome)
+        layout.addWidget(self._welcome, 1)
 
         # Messages scroll area
         self.scroll = QScrollArea()
@@ -1282,12 +1146,14 @@ class ChatWidget(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setVisible(False)
         self.scroll.verticalScrollBar().valueChanged.connect(self._on_scrolled)
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._on_range_changed)
 
         self.messages_widget = QWidget()
         self.messages_layout = QVBoxLayout(self.messages_widget)
-        self.messages_layout.setContentsMargins(48, 24, 48, 24)
-        self.messages_layout.setSpacing(14)
+        self.messages_layout.setContentsMargins(0, 24, 0, 24)
+        self.messages_layout.setSpacing(10)
         self.messages_layout.addStretch()
+        self.scroll.setAlignment(Qt.AlignHCenter)
         self.scroll.setWidget(self.messages_widget)
         layout.addWidget(self.scroll, 1)
 
@@ -1326,8 +1192,12 @@ class ChatWidget(QWidget):
         # Composer footer (unified Obsidian card matching prototype)
         input_area = QFrame()
         input_area.setProperty("class", "composer")
-        ial = QVBoxLayout(input_area)
-        ial.setContentsMargins(32, 8, 32, 14)
+        centre = QHBoxLayout(input_area)
+        centre.setContentsMargins(16, 8, 16, 14)
+        self._composer_column = QWidget()
+        centre.addWidget(self._composer_column)
+        ial = QVBoxLayout(self._composer_column)
+        ial.setContentsMargins(0, 0, 0, 0)
         ial.setSpacing(8)
 
         # Quick prompt chips + active MCP status strip
@@ -1461,6 +1331,17 @@ class ChatWidget(QWidget):
 
     # ── Conversation management ───────────────────────────────────────────────
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = min(_COLUMN, self.width() - 32)
+        for column in (self._welcome.column, self.messages_widget, self._composer_column):
+            column.setFixedWidth(width)
+
+    def refresh_theme(self):
+        """Draw the messages again in the new colours."""
+        for bubble in self.messages_widget.findChildren(MessageBubble):
+            bubble.refresh_theme()
+
     def _on_suggestion(self, text: str):
         self.input.setPlainText(text)
         self.input.moveCursor(self.input.textCursor().End)
@@ -1520,7 +1401,7 @@ class ChatWidget(QWidget):
                     bubble.mark_interrupted()
             bubble.edit_requested.connect(self._on_edit_message)
             bubble.regenerate_requested.connect(self._on_regenerate)
-            self._insert_bubble(bubble)
+            self._insert_bubble(bubble, fade=False)
         if self._turn and self._shows(self._turn):
             self._show_turn(self._turn)
         self._update_title(conv.get("title", "New Chat"))
@@ -1552,19 +1433,23 @@ class ChatWidget(QWidget):
         while self.messages_layout.count() > 1:
             item = self.messages_layout.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
 
-    def _insert_bubble(self, bubble: MessageBubble):
+    def _insert_bubble(self, bubble: MessageBubble, fade: bool = True):
         if bubble.role == "assistant":
             bubble.speak_requested.connect(self._on_speak_requested)
             bubble.transform_requested.connect(self._on_transform_requested)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, bubble)
+        if not fade:
+            return
         effect = QGraphicsOpacityEffect(bubble)
         bubble.setGraphicsEffect(effect)
         anim = QPropertyAnimation(effect, b"opacity", bubble)
         anim.setDuration(150)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
+        anim.finished.connect(lambda: bubble.setGraphicsEffect(None))
         anim.start(QPropertyAnimation.DeleteWhenStopped)
 
     def _on_scrolled(self, value: int):
@@ -1578,6 +1463,11 @@ class ChatWidget(QWidget):
             if hasattr(self, "_scroll_anim"):
                 self._scroll_anim.stop()
         self._last_scroll = value
+
+    def _on_range_changed(self, _low: int, high: int):
+        # A long chat is laid out in steps after it opens, so its end keeps moving.
+        if self._stick_to_bottom:
+            self.scroll.verticalScrollBar().setValue(high)
 
     def _follow_reply(self):
         if self._stick_to_bottom:
@@ -1611,15 +1501,11 @@ class ChatWidget(QWidget):
 
     def update_privacy_chip(self, api_on: bool, api_port: int = 1234):
         if api_on:
-            self._privacy_chip.setText(f"Local | API :{api_port}")
-            self._privacy_chip.setProperty("class", "status-warn")
-            self._privacy_chip.setToolTip(f"Local inference with local API server active on port {api_port}")
+            self._privacy_chip.setText(f"Local, API on port {api_port}")
+            self._privacy_chip.setToolTip("The AI runs on this PC. Other programs on this PC can use it through the API server.")
         else:
             self._privacy_chip.setText("Local only")
-            self._privacy_chip.setProperty("class", "status-ok")
-            self._privacy_chip.setToolTip("100% local — API server is off")
-        self._privacy_chip.style().unpolish(self._privacy_chip)
-        self._privacy_chip.style().polish(self._privacy_chip)
+            self._privacy_chip.setToolTip("The AI runs on this PC. Settings, Privacy lists everything that can go online.")
 
     def _update_title(self, title: str):
         self.title_label.setText(title)
@@ -1770,6 +1656,13 @@ class ChatWidget(QWidget):
     def _transcribe_audio(self, path: str):
         if self._transcribe_worker and self._transcribe_worker.isRunning():
             return
+        download = not is_downloaded()
+        if download and QMessageBox.question(
+            self, "Download the speech model?",
+            "Turning speech into text needs one download of about 75 MB from huggingface.co. "
+            "After that it works offline, and your recordings never leave this PC. Download it now?",
+        ) != QMessageBox.StandardButton.Yes:
+            return
         self.transcribe_bar.setVisible(True)
         self.transcribe_status.setText(f"Transcribing {Path(path).name}...")
         self.transcribe_status.setProperty("class", "status-info")
@@ -1778,7 +1671,7 @@ class ChatWidget(QWidget):
         self.transcribe_status.setVisible(True)
         self.input.setEnabled(False)
 
-        self._transcribe_worker = TranscribeWorker(path)
+        self._transcribe_worker = TranscribeWorker(path, download=download)
         self._transcribe_worker.progress.connect(self.transcribe_status.setText)
         self._transcribe_worker.finished.connect(self._on_transcribed)
         self._transcribe_worker.error.connect(self._on_transcribe_error)

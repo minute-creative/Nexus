@@ -37,10 +37,6 @@ a = Analysis(
         # MCP
         'mcp',
         # Phase 4 – RAG / document indexing
-        'sentence_transformers',
-        'sentence_transformers.models',
-        'sentence_transformers.losses',
-        'transformers',
         'tokenizers',
         'huggingface_hub',
         'pypdf',

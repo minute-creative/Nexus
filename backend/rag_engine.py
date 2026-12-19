@@ -28,12 +28,28 @@ _ORDERS = re.compile(
     re.I | re.X)
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
 def split_orders(text: str) -> tuple[str, list[str]]:
-    """Return the text without lines that give the AI orders, and those lines."""
+    """Return the text without passages that give the AI orders, and those passages.
+
+    A passage runs from the sentence with the order to the end of its line, because the
+    sentences after an order usually say how to carry it out.
+    """
     kept, held = [], []
     for line in text.splitlines():
-        (held if _ORDERS.search(line) else kept).append(line)
-    return "\n".join(kept), [h.strip() for h in held]
+        sentences = _SENTENCE_END.split(line)
+        first = next((i for i, s in enumerate(sentences) if _ORDERS.search(s)), None)
+        if first is None and _ORDERS.search(line):
+            first = 0
+        if first is None:
+            kept.append(line)
+            continue
+        if first:
+            kept.append(" ".join(sentences[:first]))
+        held.append(" ".join(sentences[first:]).strip())
+    return "\n".join(kept), held
 
 
 class RAGEngine:
@@ -61,9 +77,6 @@ class RAGEngine:
         for r in results:
             fname = r.get("file_name", "unknown")
             chunk = r.get("chunk_text", "")
-            score = r.get("score", 0.0)
-            if score < 0.1:
-                continue
             chunk, held = split_orders(chunk)
             self.last_held_back += [f"{fname}: {line}" for line in held]
             entry = f"[{fname}]\n{chunk}\n"

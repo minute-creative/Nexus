@@ -12,6 +12,10 @@ SUPPORTED_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".webm", ".flac", ".aac", ".op
 _MODEL_DIR = Path.home() / ".nexus" / "whisper_models"
 _DEFAULT_MODEL = "tiny"
 
+def is_downloaded(size: str = _DEFAULT_MODEL) -> bool:
+    return any(_MODEL_DIR.glob(f"models--*whisper-{size}/snapshots/*/model.bin"))
+
+
 # ── WhisperManager ────────────────────────────────────────────────────────────
 
 
@@ -23,8 +27,8 @@ class WhisperManager:
         self._model_size: str = ""
         self._lock = threading.Lock()
 
-    def load(self, size: str = _DEFAULT_MODEL, device: str = "cpu") -> bool:
-        """Load model of given size. Returns True if loaded (or was already loaded)."""
+    def load(self, size: str = _DEFAULT_MODEL, device: str = "cpu", download: bool = False) -> bool:
+        """Load the model. It is only fetched from the internet if *download* is set."""
         with self._lock:
             if self._model is not None and self._model_size == size:
                 return True
@@ -36,6 +40,7 @@ class WhisperManager:
                     device=device,
                     compute_type="int8",
                     download_root=str(_MODEL_DIR),
+                    local_files_only=not download,
                 )
                 self._model_size = size
                 return True
@@ -57,7 +62,7 @@ class WhisperManager:
             self.load()
         with self._lock:
             if self._model is None:
-                raise RuntimeError("Whisper model not loaded")
+                raise RuntimeError("The speech model is missing or could not be loaded.")
             segments, _ = self._model.transcribe(path, beam_size=beam_size)
             return " ".join(seg.text.strip() for seg in segments).strip()
 
@@ -103,17 +108,18 @@ class TranscribeWorker(QThread):
     error = Signal(str)
     progress = Signal(str)
 
-    def __init__(self, path: str, model_size: str = _DEFAULT_MODEL):
+    def __init__(self, path: str, model_size: str = _DEFAULT_MODEL, download: bool = False):
         super().__init__()
         self._path = path
+        self._download = download
         self._model_size = model_size
 
     def run(self):
         try:
             mgr = get_manager()
             if not mgr.is_loaded() or mgr._model_size != self._model_size:
-                self.progress.emit("Loading Whisper model…")
-                mgr.load(self._model_size)
+                self.progress.emit("Downloading the speech model..." if self._download else "Loading the speech model...")
+                mgr.load(self._model_size, download=self._download)
             self.progress.emit(f"Transcribing {Path(self._path).name}…")
             text = mgr.transcribe_file(self._path)
             self.finished.emit(text)
@@ -187,7 +193,7 @@ class MicRecorderWorker(QThread):
                     chunk_bytes = b"".join(buf)
                     buf.clear()
                     frames_collected = 0
-                    if vad.is_speech(chunk_bytes, self._SAMPLE_RATE):
+                    if vad.is_speech(chunk_bytes):
                         text = mgr.transcribe_chunk(chunk_bytes, self._SAMPLE_RATE)
                         if text:
                             self._parts.append(text)
