@@ -26,6 +26,10 @@ backend/
   conversation_import.py   # Import JSON/MD conversations
   transcriber.py           # Audio transcription (whisper)
   browser_tool.py          # Browser integration
+  document_indexer.py      # Document search by words, plus meaning if the search model is installed
+  vector_store.py          # SQLite index (FTS5 words, optional vectors)
+  embedding_engine.py      # Optional 25 MB search model, downloaded only when the user asks
+  rag_engine.py            # Adds file text to a question, drops orders hidden in files
 config/
   settings_manager.py      # JSON settings persistence
 ui/
@@ -39,6 +43,10 @@ ui/
   app_icon.py              # Programmatic icon generation
   browser_window.py        # Browser tool window
   prompt_library.py        # Saved prompts
+  markdown_html.py         # Draws replies, escapes model output
+  privacy_panel.py         # Internet switches
+  compare_window.py        # Compares models one at a time
+  changelog_panel.py       # Agent file changes with reason, diff and undo
 ```
 
 ## Critique Council (reviewing, coding, debugging)

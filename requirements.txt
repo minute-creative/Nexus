@@ -9,6 +9,8 @@ psutil>=5.9.0
 playwright>=1.40.0
 huggingface-hub>=0.20.0
 faster-whisper>=1.0.0
+# av 19 dropped an option faster-whisper 1.2.1 uses, which breaks all transcription
+av<19
 sounddevice>=0.4.6
 soundfile>=0.12.1
 # Phase 4 – document indexing & RAG

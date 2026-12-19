@@ -28,6 +28,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QPixmap,
     QShortcut,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -982,6 +983,7 @@ class ChatWidget(QWidget):
         self._last_scroll = 0
         self._pending_image: str | None = None
         self._transcribe_worker = None
+        self._speech_download_ok = False
         self._recording = False
         self._record_path: str | None = None
         self._memory_vault = None
@@ -1344,7 +1346,7 @@ class ChatWidget(QWidget):
 
     def _on_suggestion(self, text: str):
         self.input.setPlainText(text)
-        self.input.moveCursor(self.input.textCursor().End)
+        self.input.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()
 
     def _show_welcome(self, show: bool):
@@ -1653,16 +1655,28 @@ class ChatWidget(QWidget):
             return
         self._tts.speak(text)
 
-    def _transcribe_audio(self, path: str):
-        if self._transcribe_worker and self._transcribe_worker.isRunning():
-            return
-        download = not is_downloaded()
-        if download and QMessageBox.question(
+    def _speech_model_agreed(self) -> bool:
+        """Ask once before the speech model is downloaded. True if it is here or may be fetched."""
+        if is_downloaded() or self._speech_download_ok:
+            return True
+        self._speech_download_ok = QMessageBox.question(
             self, "Download the speech model?",
             "Turning speech into text needs one download of about 75 MB from huggingface.co. "
             "After that it works offline, and your recordings never leave this PC. Download it now?",
-        ) != QMessageBox.StandardButton.Yes:
+        ) == QMessageBox.StandardButton.Yes
+        return self._speech_download_ok
+
+    def _delete_recording(self):
+        if self._record_path:
+            Path(self._record_path).unlink(missing_ok=True)
+            self._record_path = None
+
+    def _transcribe_audio(self, path: str):
+        if self._transcribe_worker and self._transcribe_worker.isRunning():
             return
+        if not self._speech_model_agreed():
+            return
+        download = not is_downloaded()
         self.transcribe_bar.setVisible(True)
         self.transcribe_status.setText(f"Transcribing {Path(path).name}...")
         self.transcribe_status.setProperty("class", "status-info")
@@ -1678,16 +1692,19 @@ class ChatWidget(QWidget):
         self._transcribe_worker.start()
 
     def _on_transcribed(self, text: str):
+        self._delete_recording()
         self.transcribe_bar.setVisible(False)
         self.transcribe_status.setVisible(False)
         self.input.setEnabled(True)
         if text:
             current = self.input.toPlainText().strip()
             self.input.setPlainText((current + "\n" + text).strip() if current else text)
-            self.input.moveCursor(self.input.textCursor().End)
+            self.input.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()
 
     def _on_transcribe_error(self, msg: str):
+        self._delete_recording()
+        self._speech_download_ok = False
         self.transcribe_bar.setVisible(False)
         self.transcribe_status.setText(f"Transcription failed: {msg}")
         self.transcribe_status.setProperty("class", "status-err")
@@ -1715,21 +1732,30 @@ class ChatWidget(QWidget):
             self.btn_mic.setChecked(False)
             return
 
-        fd, self._record_path = tempfile.mkstemp(suffix=".wav")
-        os.close(fd)
+        if not self._speech_model_agreed():
+            self.btn_mic.setChecked(False)
+            return
+
         self._recorded_frames = []
         self._sample_rate = 16000
 
         def callback(indata, frames, _t, _status):
             self._recorded_frames.append(indata.copy())
 
-        self._stream = sd.InputStream(
-            samplerate=self._sample_rate,
-            channels=1,
-            dtype="float32",
-            callback=callback,
-        )
-        self._stream.start()
+        try:
+            self._stream = sd.InputStream(
+                samplerate=self._sample_rate,
+                channels=1,
+                dtype="float32",
+                callback=callback,
+            )
+            self._stream.start()
+        except sd.PortAudioError as e:
+            QMessageBox.warning(self, "Microphone", f"The microphone could not be opened: {e}")
+            self.btn_mic.setChecked(False)
+            return
+        fd, self._record_path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
         self.btn_mic.setText("Stop Rec")
         self.transcribe_status.setText("Recording... click Stop Rec when finished.")
         self.transcribe_status.setProperty("class", "status-err")
@@ -1746,6 +1772,7 @@ class ChatWidget(QWidget):
             pass
 
         if not getattr(self, "_recorded_frames", None):
+            self._delete_recording()
             self.transcribe_status.setVisible(False)
             return
 

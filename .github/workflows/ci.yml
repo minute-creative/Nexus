@@ -185,7 +185,7 @@ jobs:
 
       - name: Install audio / transcription dependencies
         run: |
-          pip install faster-whisper sounddevice soundfile
+          pip install faster-whisper "av<19" sounddevice soundfile
         shell: cmd
 
       - name: Install Playwright Chromium
