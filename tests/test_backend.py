@@ -2023,68 +2023,6 @@ class TestWinNotifications:
             pytest.fail(f"send_toast raised {exc}")
 
 
-# ── VAD Detector (10.3) ──────────────────────────────────────────────────────
-
-class TestVadDetector:
-    def test_rms_silence_is_not_speech(self):
-        import struct
-        from backend.vad_detector import VadDetector
-        vad = VadDetector()
-        # 160 samples of near-zero audio (silence)
-        silent = struct.pack("<160h", *([0] * 160))
-        assert vad.is_speech(silent) is False
-
-    def test_rms_loud_is_speech(self):
-        import struct
-        from backend.vad_detector import VadDetector
-        vad = VadDetector()
-        # 160 samples at max amplitude → RMS well above threshold
-        loud = struct.pack("<160h", *([32000] * 160))
-        assert vad.is_speech(loud) is True
-
-    def test_threshold_configurable(self):
-        from backend.vad_detector import VadDetector
-        vad = VadDetector(threshold=0.001)
-        assert vad._threshold == 0.001
-
-    def test_is_speech_returns_bool(self):
-        import struct
-        from backend.vad_detector import VadDetector
-        vad = VadDetector()
-        data = struct.pack("<160h", *([1000] * 160))
-        result = vad.is_speech(data)
-        assert isinstance(result, bool)
-
-
-# ── Whisper Manager (10.3 upgrade) ──────────────────────────────────────────
-
-class TestWhisperManager:
-    def test_manager_starts_unloaded(self):
-        from backend.transcriber import WhisperManager
-        wm = WhisperManager()
-        assert not wm.is_loaded()
-
-    def test_get_manager_returns_singleton(self):
-        from backend.transcriber import get_manager
-        a = get_manager()
-        b = get_manager()
-        assert a is b
-
-    def test_transcribe_file_raises_when_model_missing(self):
-        from backend.transcriber import WhisperManager
-        wm = WhisperManager()
-        # faster_whisper not installed in CI → load() returns False → raises
-        with pytest.raises((RuntimeError, Exception)):
-            wm.transcribe_file("/nonexistent/file.wav")
-
-    def test_transcribe_chunk_returns_empty_when_model_missing(self):
-        from backend.transcriber import WhisperManager
-        wm = WhisperManager()
-        # faster_whisper not in CI → load() fails → returns ""
-        result = wm.transcribe_chunk(b"\x00" * 100, 16000)
-        assert result == ""
-
-
 # ── Speculative Decoding (10.4) ──────────────────────────────────────────────
 
 class TestSpeculativeDecoding:

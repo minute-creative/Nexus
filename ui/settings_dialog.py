@@ -40,6 +40,7 @@ from backend.model_downloader import DownloadWorker
 from config.settings_manager import MCP_PRESETS
 from ui.changelog_panel import ChangelogPanel, FoldersPanel
 from ui.privacy_panel import PrivacyPanel
+from ui.voice_panel import VoicePanel
 from ui.theme import ACCENT_PRESETS as THEME_PRESETS
 
 
@@ -256,7 +257,7 @@ class MCPServerEditor(QDialog):
 
 # The left-hand list. Every name is the title of a page in SettingsDialog.tabs.
 _SECTIONS = (
-    ("Everyday", ("Model", "Appearance", "Memory", "Files", "File Search", "Persona", "Privacy")),
+    ("Everyday", ("Model", "Appearance", "Memory", "Files", "File Search", "Voice", "Persona", "Privacy")),
     ("System", ("Hardware", "MCP", "Agent", "Agent Changes", "API Server", "Sync", "Audit Log", "License")),
 )
 
@@ -1631,6 +1632,7 @@ class SettingsDialog(QDialog):
             lyt.addWidget(QLabel("Agent not available - load a model first."))
         self.tabs.addTab(w, "Agent")
 
+        self.tabs.addTab(VoicePanel(self._sm), "Voice")
         self.tabs.addTab(PrivacyPanel(self._sm), "Privacy")
 
         changes = QWidget()

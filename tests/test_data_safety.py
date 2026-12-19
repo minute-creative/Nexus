@@ -669,8 +669,9 @@ def test_speech_model_is_not_fetched_without_consent(monkeypatch, tmp_path):
 
 def test_voice_asks_before_recording_and_keeps_no_recording(chat, monkeypatch, tmp_path):
     asked = []
+    from backend import transcriber
     from ui import chat_widget
-    monkeypatch.setattr(chat_widget, "is_downloaded", lambda: False)
+    monkeypatch.setattr(transcriber, "is_downloaded", lambda name: False)
     monkeypatch.setattr(chat_widget.QMessageBox, "question",
                         lambda *a, **k: asked.append(1) or chat_widget.QMessageBox.StandardButton.No)
     chat.btn_mic.setChecked(True)
@@ -681,7 +682,7 @@ def test_voice_asks_before_recording_and_keeps_no_recording(chat, monkeypatch, t
     recording.write_bytes(b"x")
     dropped.write_bytes(b"x")
     chat._record_path = str(recording)
-    chat._on_transcribed("hello")
+    chat._on_transcribed("hello", "hello")
     assert not recording.exists() and dropped.exists()
 
 
@@ -700,3 +701,45 @@ def test_summaries_never_become_system_instructions():
 def test_start_card_fills_the_message_box(chat):
     chat._on_suggestion("Summarize this")
     assert chat.input.toPlainText() == "Summarize this" and chat.input.textCursor().atEnd()
+
+
+def test_exact_words_can_replace_tidied_dictation(chat):
+    chat.input.setPlainText("Hi Priya,")
+    chat._on_transcribed("um send the file", "Send the file.")
+    assert chat.input.toPlainText() == "Hi Priya,\nSend the file."
+    chat._swap_dictation("heard")
+    assert chat.input.toPlainText() == "Hi Priya,\num send the file"
+    chat._swap_dictation("tidied")
+    assert chat.input.toPlainText() == "Hi Priya,\nSend the file."
+    chat.input.setPlainText("my own edit")
+    chat._swap_dictation("heard")
+    assert chat.input.toPlainText() == "my own edit"
+
+
+@pytest.mark.parametrize("said, reply, kept", [
+    ("um so the meeting is is on thursday", "The meeting is on Thursday.", True),
+    ("what is the capital of france", "The capital of France is Paris.", False),
+    ("the invoice is 4250 pounds", "The invoice is 4520 pounds.", False),
+    ("कल शाम को पांच बजे मीटिंग है", "कल शाम को पांच बजे मीटिंग है।", True),
+    ("कल शाम को पांच बजे मीटिंग है", "There is a meeting tomorrow at five.", False),
+    ("we need milk and eggs", "", False),
+])
+def test_tidying_never_changes_what_was_said(said, reply, kept):
+    from backend import voice_cleanup
+    mm = MagicMock()
+    mm.model_name.return_value = "qwen3"
+    mm.complete_background.return_value = f"<think></think>{reply}"
+    assert voice_cleanup.tidy(mm, said) == (reply if kept else said)
+
+
+def test_voice_settings_are_saved_and_download_is_offered(monkeypatch, tmp_path):
+    from backend import transcriber
+    from ui.voice_panel import VoicePanel
+    monkeypatch.setattr(transcriber, "_MODEL_DIR", tmp_path)
+    saved = {}
+    sm = SimpleNamespace(get=lambda k, d=None: saved.get(k, d), set=saved.__setitem__)
+    panel = VoicePanel(sm)
+    assert [b.text() for b in panel._buttons.values()] == ["Download (465 MB)", "Download (1550 MB)"]
+    panel._language.setCurrentIndex(panel._language.findText("Gujarati"))
+    assert saved == {"voice.language": "gu"}
+    assert VoicePanel(sm)._language.currentText() == "Gujarati"

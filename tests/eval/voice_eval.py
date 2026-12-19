@@ -51,8 +51,7 @@ def main():
 
     manager = transcriber.WhisperManager()
     start = time.perf_counter()
-    if not manager.load(args.model):
-        sys.exit(f"{args.model} is not downloaded")
+    manager.load(args.model)
     load_s = time.perf_counter() - start
     by_lang, taken = defaultdict(list), defaultdict(int)
     rng = np.random.default_rng(0)
@@ -68,8 +67,7 @@ def main():
         code = _CODES.get(lang.split("_")[0], lang.split("_")[0])
         guess = manager._model.detect_language(audio)[0]
         start = time.perf_counter()
-        parts, _ = manager._model.transcribe(audio, language=code, beam_size=5)
-        heard = "".join(p.text for p in parts).strip()
+        heard = manager.transcribe_file(audio, code)
         took = time.perf_counter() - start
         want, got = plain(clip["text"]), plain(heard)
         by_lang[lang].append({

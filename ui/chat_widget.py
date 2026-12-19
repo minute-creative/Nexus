@@ -59,7 +59,8 @@ from PySide6.QtWidgets import (
 from backend.context_manager import ContextManager, for_template
 from backend.model_manager import InferenceWorker, THINKING_MODES, apply_thinking_mode, split_thinking
 from backend.persona_engine import add_memories
-from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker, is_downloaded
+from backend import transcriber
+from backend.transcriber import SUPPORTED_EXTS, TranscribeWorker
 from backend.win_notifications import send_toast, should_notify
 from ui.markdown_html import code_blocks, to_html
 
@@ -983,6 +984,7 @@ class ChatWidget(QWidget):
         self._last_scroll = 0
         self._pending_image: str | None = None
         self._transcribe_worker = None
+        self._heard = self._tidied = ""
         self._speech_download_ok = False
         self._recording = False
         self._record_path: str | None = None
@@ -1272,6 +1274,7 @@ class ChatWidget(QWidget):
         ccl.addWidget(self.transcribe_bar)
 
         self.transcribe_status = QLabel()
+        self.transcribe_status.linkActivated.connect(self._swap_dictation)
         self.transcribe_status.setProperty("class", "muted")
         self.transcribe_status.setVisible(False)
         ccl.addWidget(self.transcribe_status)
@@ -1655,14 +1658,20 @@ class ChatWidget(QWidget):
             return
         self._tts.speak(text)
 
+    def _speech_model(self) -> str:
+        name = self._sm.get("voice.model", transcriber.DEFAULT_MODEL)
+        return name if name in transcriber.MODELS else transcriber.DEFAULT_MODEL
+
     def _speech_model_agreed(self) -> bool:
         """Ask once before the speech model is downloaded. True if it is here or may be fetched."""
-        if is_downloaded() or self._speech_download_ok:
+        name = self._speech_model()
+        if transcriber.is_downloaded(name) or self._speech_download_ok:
             return True
         self._speech_download_ok = QMessageBox.question(
             self, "Download the speech model?",
-            "Turning speech into text needs one download of about 75 MB from huggingface.co. "
-            "After that it works offline, and your recordings never leave this PC. Download it now?",
+            f"Turning speech into text needs one download of about {transcriber.MODELS[name].size_mb} MB from "
+            "huggingface.co. After that it works offline, and your recordings never leave this PC. "
+            "Download it now? You can choose another model in Settings, Voice.",
         ) == QMessageBox.StandardButton.Yes
         return self._speech_download_ok
 
@@ -1676,7 +1685,6 @@ class ChatWidget(QWidget):
             return
         if not self._speech_model_agreed():
             return
-        download = not is_downloaded()
         self.transcribe_bar.setVisible(True)
         self.transcribe_status.setText(f"Transcribing {Path(path).name}...")
         self.transcribe_status.setProperty("class", "status-info")
@@ -1685,22 +1693,45 @@ class ChatWidget(QWidget):
         self.transcribe_status.setVisible(True)
         self.input.setEnabled(False)
 
-        self._transcribe_worker = TranscribeWorker(path, download=download)
+        name = self._speech_model()
+        tidy = self._sm.get("voice.tidy", True) is True and self._mm.is_loaded()
+        self._transcribe_worker = TranscribeWorker(
+            path, name, self._sm.get("voice.language", "") or None,
+            download=not transcriber.is_downloaded(name), tidy_with=self._mm if tidy else None)
         self._transcribe_worker.progress.connect(self.transcribe_status.setText)
         self._transcribe_worker.finished.connect(self._on_transcribed)
         self._transcribe_worker.error.connect(self._on_transcribe_error)
         self._transcribe_worker.start()
 
-    def _on_transcribed(self, text: str):
+    def _on_transcribed(self, heard: str, text: str):
         self._delete_recording()
         self.transcribe_bar.setVisible(False)
-        self.transcribe_status.setVisible(False)
+        self._heard, self._tidied = heard, text
+        if not text:
+            self.transcribe_status.setText("No speech was found in the recording.")
+        elif text != heard:
+            self.transcribe_status.setText(
+                'Tidied by your AI model. <a href="heard">Use my exact words</a>')
+        self.transcribe_status.setVisible(not text or text != heard)
         self.input.setEnabled(True)
         if text:
             current = self.input.toPlainText().strip()
             self.input.setPlainText((current + "\n" + text).strip() if current else text)
             self.input.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()
+
+    def _swap_dictation(self, to: str):
+        """Change the dictated part of the message box between exact and tidied words."""
+        old, new = (self._tidied, self._heard) if to == "heard" else (self._heard, self._tidied)
+        before, found, after = self.input.toPlainText().rpartition(old)
+        if not found:
+            self.transcribe_status.setText("You have changed the text, so it was left as it is.")
+            return
+        self.input.setPlainText(before + new + after)
+        self.input.moveCursor(QTextCursor.MoveOperation.End)
+        self.transcribe_status.setText(
+            'Your exact words. <a href="tidied">Use the tidied text</a>' if to == "heard"
+            else 'Tidied by your AI model. <a href="heard">Use my exact words</a>')
 
     def _on_transcribe_error(self, msg: str):
         self._delete_recording()
